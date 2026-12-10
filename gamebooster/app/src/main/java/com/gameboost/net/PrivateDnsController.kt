@@ -41,6 +41,10 @@ data class DnsApplyResult(val ok: Boolean, val message: String)
  * Reads and (when granted WRITE_SECURE_SETTINGS through a one-time ADB command)
  * writes the system Private DNS setting. Android does not expose a normal runtime
  * permission for this, so the app always falls back to opening the system screen.
+ *
+ * Every write made by this app is temporary: the previous mode/specifier is
+ * stored once, and [restore] puts it back when the app/session ends. "Apply now"
+ * therefore overrides the device-wide setting only while the app is in use.
  */
 object PrivateDnsController {
 
@@ -195,8 +199,13 @@ object PrivateDnsController {
             prefs.previousDnsSpecifier = previous.specifier
         }
         val ok = write(context, mode, host, prefs)
+        if (ok) prefs.dnsSessionApplied = true
         return if (ok) {
-            DnsApplyResult(true, "Private DNS set to ${provider.label}.")
+            DnsApplyResult(
+                true,
+                "Private DNS temporarily set to ${provider.label}. Closing the app restores " +
+                    "the previous setting.",
+            )
         } else {
             DnsApplyResult(false, "Android rejected the Private DNS change.")
         }
@@ -205,8 +214,7 @@ object PrivateDnsController {
     /**
      * Used by the foreground service when "Apply when boost starts" is enabled.
      * The previous setting is restored by [restore] when the session stops.
-     */
-    fun applyFromPrefs(context: Context, prefs: Prefs): Boolean {
+     */    fun applyFromPrefs(context: Context, prefs: Prefs): Boolean {
         if (Build.VERSION.SDK_INT < 28 || !hasControl(context)) return false
         val provider = providerById(prefs.dnsProviderId)
         val host = prefs.dnsHostname.trim()

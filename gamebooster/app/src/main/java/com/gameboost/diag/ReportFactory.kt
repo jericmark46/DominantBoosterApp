@@ -57,6 +57,7 @@ object ReportFactory {
             ),
             settings = ReportSnapshot.Settings(
                 networkFocus = prefs.networkFocus,
+                blockGoogleServices = prefs.blockGoogleServices,
                 dnd = prefs.dnd,
                 dndAccess = DndController.hasAccess(context),
                 dnsProvider = PrivateDnsController.providerById(prefs.dnsProviderId).label,

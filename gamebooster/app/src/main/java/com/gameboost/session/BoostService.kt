@@ -195,6 +195,7 @@ class BoostService : VpnService() {
             ownPackage = packageName,
             gamePackage = prefs.gamePackage,
             userAllowList = prefs.allowPackages,
+            keepGoogleDefaults = !prefs.blockGoogleServices,
         )
 
         val builder = Builder()
@@ -237,7 +238,13 @@ class BoostService : VpnService() {
     private fun notifyHeat(reading: com.gameboost.thermal.HeatReading) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastHeatNotifyAt < HEAT_NOTIFY_COOLDOWN_MS) return
-        val advice = HeatReader.advice(reading) ?: return
+        val baseAdvice = HeatReader.advice(reading) ?: return
+        val advice = if (prefs.networkFocus) {
+            "$baseAdvice Network focus is on: blocked apps retrying their connections can add " +
+                "heat and battery drain, so turn it off if you do not need it."
+        } else {
+            baseAdvice
+        }
         if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return
 
         val notification = NotificationCompat.Builder(this, CHANNEL_HEAT)
@@ -265,7 +272,7 @@ class BoostService : VpnService() {
         val activeBits = buildList {
             if (prefs.networkFocus) add("network focus")
             if (prefs.dnd) add("DND")
-            if (prefs.dnsAutoApply && prefs.dnsSessionApplied) add("Private DNS")
+            if (prefs.dnsSessionApplied) add("Private DNS")
         }
         val text = if (activeBits.isEmpty()) {
             "Session running"
@@ -338,9 +345,11 @@ class BoostService : VpnService() {
         runCatching { tunnel?.close() }
         tunnel = null
         DndController.restore(this, prefs)
-        if (prefs.dnsSessionApplied) {
+        // Apply now is temporary and Apply when boost starts is session-scoped,
+        // so both are put back here whenever the session/app ends.
+        if (prefs.dnsOverridden) {
             PrivateDnsController.restore(this, prefs)
-            RunLog.log("DNS", "session DNS change restored")
+            RunLog.log("DNS", "temporary DNS change restored")
         }
         prefs.clearSession()
         SessionManager.reset()

@@ -7,6 +7,23 @@ requirement. The launcher name and icon come from **Dominant Booster** /
 
 ## What changed in this revision
 
+- Version **1.7 (versionCode 8)** — network focus now warns that it is not a
+  battery saver: blocked apps retrying connections can add heat and battery
+  drain, strict mode can make that worse, and the heat notification suggests
+  turning focus off when the phone is hot. Network focus is now off by default
+  for new installs; existing saved settings are unchanged.
+- Version **1.6 (versionCode 7)** — network focus now explains why Messenger,
+  Facebook and other push notifications can still arrive while their own internet
+  is blocked (Google Play services stays allowed), and adds an optional **strict
+  mode** that also blocks Google Play services. Strict mode stops Google push but
+  warns that game Google sign-in, Play Games and purchases may fail. Turning focus
+  or strict mode on during a live session is now reported as taking effect on the
+  next boost.
+- Version **1.5 (versionCode 6)** — Private DNS **Apply now** is now
+  **Apply temporarily**: it overrides the device-wide setting only while the app
+  is open or a boost session runs, and closing the app restores the previous
+  Automatic, Off or hostname setting. The DNS card shows when the temporary
+  override is active.
 - Version **1.4 (versionCode 5)** — the home screen is now a fixed dashboard that
   does not scroll. The MLBB card's **Game / Focus / DND / DNS** chips each open a
   bottom-sheet modal for that setting, and the **gear at the top right** opens a
@@ -145,11 +162,45 @@ Android 13 and older there is also a legacy background kill button.
 
 3. Reopen Dominant Booster. The Private DNS card can now apply the selected
    provider directly.
-4. Use **Restore** to put back the previous system setting. The change is
-   device-wide and remains after the app is closed.
+4. **Apply temporarily** overrides the device-wide setting only while the app is
+   open or a boost session runs. Closing the app (Back or swipe away) restores
+   the previous Automatic, Off or hostname setting. **Restore** does the same
+   immediately.
 
-Without the ADB grant, **Apply now** copies the DoT hostname to the clipboard and
-opens the system Private DNS screen so it can be pasted under **Hostname**.
+Without the ADB grant, **Apply temporarily** copies the DoT hostname to the
+clipboard and opens the system Private DNS screen so it can be pasted under
+**Hostname**. Changes made by hand on that screen are not tracked by the app.
+
+### Network focus (local VPN)
+
+Network focus runs only during a boost. It establishes a local VPN with routes
+for all IPv4/IPv6 traffic and excludes this app, the selected game, the allow
+list and, by default, Google Play services/Play Games. Excluded apps bypass the
+tunnel; every other app's packets enter the tunnel, which the app never reads,
+so their direct connections are dropped. Nothing is forwarded to a server.
+
+This is **not a notification blocker**. Messenger, Facebook and other apps can
+still show push notifications because those are delivered by Google Play
+services, which stays allowed so the game's Google sign-in and Play Games keep
+working. Notifications posted before focus started also remain in the shade.
+
+**Strict: block Google push too** additionally drops Google Play services and
+Play Games. That stops Google-delivered push, but it can break Google sign-in,
+Play Games and in-app purchases; it is off by default and applies on the next
+boost. Apps that receive push through an OEM service may still notify.
+
+Changing focus or strict mode during a running boost updates the saved setting,
+but the VPN is built when the session starts; stop the boost and tap **Boost &
+Play** again to apply it immediately. Toggle the switch only between sessions if
+you want the saved state and the running tunnel to match.
+
+Network focus is **not a battery optimizer**. It only drops other apps' data
+traffic; it does not stop their processes or alarms. Apps that keep retrying
+connections can wake the radio more often, so on some phones focus adds heat and
+battery drain instead of saving power. Strict mode can make that worse because
+Google Play services retries too. Use focus only when you actually want those
+apps offline, and turn it off if the phone runs hot. Network focus is now off by
+default for new installs; the MLBB profile still enables it.
 
 ## Mobile Legends profile (fan-made)
 
@@ -272,21 +323,27 @@ Folder:
   values and gives advice.
 - Network focus is not ExitLag: there are no relay servers, so it does not lower
   ping by rerouting. It only reduces competing traffic from other apps.
+- Network focus is not a battery saver. Blocked apps can retry connections and
+  wake the radio, adding heat and battery drain; strict mode can make it worse.
+  It is off by default for new installs. Turn it off when the phone runs hot.
 - No fake "RAM freed", "FPS boost" or "temperature reduced" numbers. Free RAM is
   read from `MemoryInfo`; clearing works only where Android honors it.
 - The MLBB profile is a local preset. It is not affiliated with Moonton, has no
   special server or priority connection and cannot lower in-match ping.
 - Reports are uploaded only when you tap Upload, Share, Save or enable
   auto-upload. The Apps Script `/exec` URL is a write secret; keep it private.
-- The local VPN blocks apps by dropping packets. Blocked apps cannot receive
-  messages, calls or updates. Only one VPN can be active, so another VPN
-  disconnects.
+- The local VPN blocks apps by dropping their own connections. It does not stop
+  push notifications delivered through Google Play services unless **strict
+  mode** is on, and strict mode can break Google sign-in and Play Games. Only one
+  VPN can be active, so another VPN disconnects.
 - Force-stopped apps stay stopped until you open them again.
 - Network focus excludes apps by package/UID. Apps sharing a UID with an excluded
-  app also bypass the tunnel.
-- Private DNS applies to the whole phone and a wrong hostname can break DNS for
-  every app until you restore it. The provider list is built in; any valid DoT
-  hostname can be typed.
+  app also bypass the tunnel. A change to focus or strict mode takes effect on
+  the next boost, not on the running tunnel.
+- Private DNS **Apply temporarily** changes the whole phone only while the app is
+  open or a boost session runs, then restores the previous setting. A wrong
+  hostname can break DNS for every app until you restore it. The provider list is
+  built in; any valid DoT hostname can be typed.
 - ICMP ping is best effort and is blocked on many networks; TCP is more reliable.
 - Thermal APIs vary by OEM and can report `Unavailable` or NaN; those values are
   shown as `—` rather than invented.

@@ -51,6 +51,7 @@ data class ReportSnapshot(
 
     data class Settings(
         val networkFocus: Boolean,
+        val blockGoogleServices: Boolean,
         val dnd: Boolean,
         val dndAccess: Boolean,
         val dnsProvider: String,
@@ -108,6 +109,10 @@ object ReportBuilder {
 
         appendLine("== Settings ==")
         appendLine("Network focus       : ${onOff(settings.networkFocus)}")
+        appendLine(
+            "Block Google push   : ${onOff(settings.blockGoogleServices)} " +
+                "(strict network focus)",
+        )
         appendLine(
             "Do Not Disturb      : ${onOff(settings.dnd)} " +
                 "(access ${if (settings.dndAccess) "granted" else "not granted"})",

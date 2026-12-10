@@ -16,15 +16,18 @@ object PackageRules {
     /**
      * Packages that must stay outside the local VPN tunnel: this app, the game, the
      * Google defaults and every app the user allow-listed (chat, voice, ...).
+     * Set [keepGoogleDefaults] to false for strict mode, which also drops Google
+     * Play services traffic (stops Google push, but can break game sign-in).
      */
     fun networkExclusions(
         ownPackage: String,
         gamePackage: String?,
         userAllowList: Set<String>,
+        keepGoogleDefaults: Boolean = true,
     ): Set<String> = buildSet {
         add(ownPackage)
         if (!gamePackage.isNullOrBlank()) add(gamePackage)
-        addAll(DEFAULT_NETWORK_EXCLUSIONS)
+        if (keepGoogleDefaults) addAll(DEFAULT_NETWORK_EXCLUSIONS)
         userAllowList.asSequence()
             .map(String::trim)
             .filter(String::isNotBlank)

@@ -15,7 +15,7 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putString(KEY_GAME, value).apply()
 
     var networkFocus: Boolean
-        get() = sp.getBoolean(KEY_NETWORK_FOCUS, true)
+        get() = sp.getBoolean(KEY_NETWORK_FOCUS, false)
         set(value) = sp.edit().putBoolean(KEY_NETWORK_FOCUS, value).apply()
 
     var dnd: Boolean
@@ -79,12 +79,23 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_DNS_AUTO_APPLY, false)
         set(value) = sp.edit().putBoolean(KEY_DNS_AUTO_APPLY, value).apply()
 
+    /**
+     * Strict network focus: also drop Google Play services traffic. Off by
+     * default because it stops Google push and can break game sign-in.
+     */
+    var blockGoogleServices: Boolean
+        get() = sp.getBoolean(KEY_BLOCK_GOOGLE, false)
+        set(value) = sp.edit().putBoolean(KEY_BLOCK_GOOGLE, value).apply()
+
     /** True while the app has replaced the system Private DNS setting. */
     var dnsOverridden: Boolean
         get() = sp.getBoolean(KEY_DNS_OVERRIDDEN, false)
         set(value) = sp.edit().putBoolean(KEY_DNS_OVERRIDDEN, value).apply()
 
-    /** True when the last override was made by the boost service (auto apply). */
+    /**
+     * True when an app-made DNS override must be auto-restored: either "Apply now"
+     * (temporary until the app closes) or the boost's "Apply when boost starts".
+     */
     var dnsSessionApplied: Boolean
         get() = sp.getBoolean(KEY_DNS_SESSION_APPLIED, false)
         set(value) = sp.edit().putBoolean(KEY_DNS_SESSION_APPLIED, value).apply()
@@ -151,6 +162,7 @@ class Prefs(context: Context) {
         private const val KEY_DNS_PROVIDER = "dns_provider"
         private const val KEY_DNS_HOSTNAME = "dns_hostname"
         private const val KEY_DNS_AUTO_APPLY = "dns_auto_apply"
+        private const val KEY_BLOCK_GOOGLE = "block_google_services"
         private const val KEY_DNS_OVERRIDDEN = "dns_overridden"
         private const val KEY_DNS_SESSION_APPLIED = "dns_session_applied"
         private const val KEY_PREV_DNS_MODE = "prev_dns_mode"

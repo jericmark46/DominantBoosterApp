@@ -60,6 +60,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var networkFocus by mutableStateOf(prefs.networkFocus)
         private set
+    var blockGoogleServices by mutableStateOf(prefs.blockGoogleServices)
+        private set
     var dndEnabled by mutableStateOf(prefs.dnd)
         private set
     var closePackages by mutableStateOf(prefs.closePackages)
@@ -94,6 +96,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var dnsHostname by mutableStateOf(prefs.dnsHostname)
         private set
     var dnsAutoApply by mutableStateOf(prefs.dnsAutoApply)
+        private set
+
+    /** True while "Apply now" has temporarily replaced the device-wide setting. */
+    var dnsOverrideActive by mutableStateOf(prefs.dnsOverridden)
         private set
 
     /** True when the Mobile Legends profile last set the dashboard settings. */
@@ -238,6 +244,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         networkFocus = enabled
         prefs.networkFocus = enabled
         RunLog.log("SETTING", "network focus ${if (enabled) "on" else "off"}")
+        if (SessionManager.state.value.active) {
+            message = if (enabled) {
+                "Network focus is saved, but this session started without it. Stop the boost " +
+                    "and tap Boost & Play again to start the local VPN now."
+            } else {
+                "Network focus is saved off, but the running session keeps its VPN until you " +
+                    "stop the boost."
+            }
+        }
+    }
+
+    /**
+     * Strict mode also drops Google Play services traffic. That stops Google push
+     * notifications, but it can break Google sign-in, Play Games and purchases.
+     */
+    fun updateBlockGoogleServices(enabled: Boolean) {
+        blockGoogleServices = enabled
+        prefs.blockGoogleServices = enabled
+        RunLog.log("SETTING", "block Google Play services ${if (enabled) "on" else "off"}")
+        message = if (enabled) {
+            "Strict network focus will also block Google Play services on the next boost. " +
+                "Google push notifications stop, and game sign-in, Play Games or purchases may fail."
+        } else {
+            "Google Play services will be allowed again on the next boost, so push " +
+                "notifications can return."
+        }
     }
 
     /**
@@ -495,6 +527,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SessionManager.update { it.copy(dndActive = false) }
         RunLog.log("DND", "restored on app exit")
 
+        // "Apply now" is only a temporary override: put the phone's own Private
+        // DNS mode back when the app is really closed. Restore is a no-op if the
+        // user never changed it.
+        if (prefs.dnsOverridden) {
+            val restored = PrivateDnsController.restore(app, prefs)
+            refreshDns()
+            RunLog.log("DNS", if (restored) "temporary override restored on app exit" else "restore failed on app exit")
+        }
+
         // MLBB mode never survives closing the app.
         if (mlbbMode || prefs.activeProfileId == GameProfiles.mobileLegends.id) {
             clearMobileLegendsProfile(notify = false)
@@ -641,6 +682,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshDns() {
         dnsState = PrivateDnsController.read(app)
         secureSettingsGranted = dnsState.controlGranted
+        dnsOverrideActive = prefs.dnsOverridden
     }
 
     fun openDeveloperOptions() {
@@ -705,9 +747,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (provider.mode == DnsMode.HOSTNAME) copyToClipboard("Private DNS hostname", dnsHostname.trim())
             PrivateDnsController.openSettings(app)
             message = if (provider.mode == DnsMode.HOSTNAME) {
-                "Hostname copied. In Private DNS choose Hostname and paste it."
+                "Hostname copied. In Private DNS choose Hostname and paste it. A change made " +
+                    "there is not tracked by the app."
             } else {
-                "Opening Private DNS settings. Change it there, or use the one-time ADB grant."
+                "Opening Private DNS settings. Change it there, or use the one-time ADB grant. " +
+                    "A change made there is not tracked by the app."
             }
             return
         }

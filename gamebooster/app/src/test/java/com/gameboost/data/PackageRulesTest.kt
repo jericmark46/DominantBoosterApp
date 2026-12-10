@@ -28,6 +28,23 @@ class PackageRulesTest {
     }
 
     @Test
+    fun strictNetworkFocusDropsGoogleDefaultsButKeepsAllowList() {
+        val result = PackageRules.networkExclusions(
+            ownPackage = own,
+            gamePackage = game,
+            userAllowList = setOf("com.whatsapp"),
+            keepGoogleDefaults = false,
+        )
+
+        assertTrue(own in result)
+        assertTrue(game in result)
+        assertFalse("com.google.android.gms" in result)
+        assertFalse("com.google.android.play.games" in result)
+        assertTrue("com.whatsapp" in result)
+        assertEquals(3, result.size)
+    }
+
+    @Test
     fun networkExclusionsWorkWithoutAGameAndTrimBlankAllowEntries() {
         val result = PackageRules.networkExclusions(
             ownPackage = own,

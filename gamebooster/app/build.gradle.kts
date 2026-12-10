@@ -18,8 +18,8 @@ android {
         // 9+, thermal 10+/11+) degrade gracefully and explain the requirement.
         minSdk = 24
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 8
+        versionName = "1.7"
     }
 
     buildFeatures {

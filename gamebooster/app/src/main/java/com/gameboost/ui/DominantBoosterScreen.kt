@@ -119,13 +119,16 @@ private enum class HelpTopic(val title: String, val body: String) {
     NETWORK(
         "How network focus works",
         "When ON, a local VPN starts with the boost. The game and allowed apps stay outside " +
-            "the tunnel; every other app's IPv4/IPv6 traffic is dropped. A foreground service " +
-            "keeps it running in the background while you play, even after you switch to the " +
-            "game or lock the screen. Stopping the boost, exiting the booster or removing it " +
-            "from recents closes the tunnel. Android shows an ongoing notification with Stop " +
-            "boost. Only one VPN can be active, and blocked apps cannot receive messages or " +
-            "calls. If Android force-stops the app, the VPN disconnects; open the app and " +
-            "boost again.",
+            "the tunnel; every other app's IPv4/IPv6 traffic is dropped, so their own internet " +
+            "stops. Flipping the switch alone does not start it; it starts with Boost & Play. " +
+            "A foreground service keeps it running in the background while you play, even " +
+            "after you switch to the game or lock the screen. Stopping the boost, exiting " +
+            "the booster or removing it from recents closes the tunnel. Android shows an " +
+            "ongoing notification with Stop boost. Only one VPN can be active. Push " +
+            "notifications delivered through Google Play services can still appear even when " +
+            "the app's own internet is dropped. Strict mode also blocks Google Play services; " +
+            "it stops Google push but can break game Google sign-in, Play Games and purchases. " +
+            "If Android force-stops the app, the VPN disconnects; open the app and boost again.",
     ),
     PROCESSES(
         "Background processes",
@@ -141,9 +144,12 @@ private enum class HelpTopic(val title: String, val body: String) {
         "Private DNS uses DNS-over-TLS for the whole phone. Pick Automatic, Off (bypass), or a " +
             "provider from the list. Android only allows changing it with the one-time ADB grant " +
             "WRITE_SECURE_SETTINGS (Developer options / USB debugging) or by opening the system " +
-            "screen. The change is device-wide and stays after the app closes; Restore puts back " +
-            "your previous setting. Cloudflare WARP is a separate VPN app, not a Private DNS " +
-            "hostname.",
+            "screen. Apply temporarily overrides the device-wide setting only while this app " +
+            "is open or a boost session is running; closing the app (Back or swipe away) restores " +
+            "the previous Automatic, Off or hostname setting. Apply when boost starts does the " +
+            "same for the session and restores when the session stops. If Android force-stops the " +
+            "app, use Restore or the system screen. Cloudflare WARP is a separate VPN app, not a " +
+            "Private DNS hostname.",
     ),
     DND(
         "Do Not Disturb",
@@ -159,8 +165,10 @@ private enum class HelpTopic(val title: String, val body: String) {
         "Heat monitor",
         "Battery temperature, thermal status and headroom come from Android sensors and are " +
             "read every 30 seconds during a session. The app only gives advice: lower graphics " +
-            "and FPS, reduce brightness, stop charging, remove the case. It cannot cool the CPU " +
-            "or battery, and some phones report Unavailable or NaN, shown as a dash.",
+            "and FPS, reduce brightness, stop charging, remove the case. Network focus can also " +
+            "add heat: blocked apps keep retrying connections and waking the radio, so turn it " +
+            "off if the phone gets hot. The app cannot cool the CPU or battery, and some phones " +
+            "report Unavailable or NaN, shown as a dash.",
     ),
     PING(
         "Ping test",
@@ -323,11 +331,13 @@ fun DominantBoosterScreen(
             text = {
                 Text(
                     "Android allows one VPN at a time, so any other VPN will disconnect while " +
-                        "boosting. Apps inside the tunnel will not receive messages, calls or " +
-                        "updates. Your game and the allowed apps stay outside the tunnel. The VPN " +
-                        "runs on this device and sends nothing to a server. It runs in the " +
-                        "background while you play; stopping the boost, exiting the booster or " +
-                        "removing it from recents closes it.",
+                        "boosting. Apps inside the tunnel lose their own internet; notifications " +
+                        "pushed through Google Play services can still appear unless you turn on " +
+                        "strict mode. Calls and messages may also be delayed or missed. Your game " +
+                        "and the allowed apps stay outside the tunnel. The VPN runs on this " +
+                        "device and sends nothing to a server. It runs in the background while " +
+                        "you play; stopping the boost, exiting the booster or removing it from " +
+                        "recents closes it.",
                 )
             },
             confirmButton = {
@@ -1127,10 +1137,18 @@ private fun NetworkFocusCard(
     SectionCard("Network focus", onHelp = onHelp) {
         ToggleRow(
             title = "Block other apps from the network",
-            subtitle = "A local VPN keeps background apps, ads and updates off the network " +
-                "while the game and allow-listed apps stay connected.",
+            subtitle = "A local VPN drops other apps' direct connections while the game and " +
+                "allow-listed apps stay online.",
             checked = vm.networkFocus,
             onCheckedChange = vm::updateNetworkFocus,
+        )
+        ToggleRow(
+            title = "Strict: block Google push too",
+            subtitle = "Also drops Google Play services, so Messenger/Facebook push from Google " +
+                "stops. It can break game Google sign-in, Play Games and purchases, and the " +
+                "retries can add heat and battery drain. Applies on the next boost.",
+            checked = vm.blockGoogleServices,
+            onCheckedChange = vm::updateBlockGoogleServices,
         )
         OutlinedButton(onClick = onPickAllowList) {
             Text("Allowed apps (${vm.allowPackages.size})")
@@ -1143,10 +1161,14 @@ private fun NetworkFocusCard(
             )
         }
         Text(
-            "Runs in the foreground service and keeps working while the app is in the " +
-                "background (for example while you play) or the screen is locked. Only one VPN " +
-                "can be active. Blocked apps cannot send or receive messages or calls. Google " +
-                "Play services and Play Games are always allowed.",
+            "Network focus starts with Boost & Play; this switch only saves the choice until " +
+                "then. It runs in the foreground service while the app is in the background " +
+                "(for example while you play) or the screen is locked. Only one VPN can be " +
+                "active. Blocked apps lose their own internet, but notifications pushed through " +
+                "Google Play services can still appear; strict mode blocks those too. The game " +
+                "and allow-listed apps stay connected. It is not a battery saver: blocked apps " +
+                "may retry connections and wake the radio, which can add heat and battery drain. " +
+                "Turn it off if the phone gets hot.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1252,6 +1274,14 @@ private fun PrivateDnsCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (vm.dnsOverrideActive) {
+            Text(
+                "Temporary override active. Closing the app (Back or swipe away) restores the " +
+                    "Private DNS setting that was there before.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         if (!supported) {
             Text(
                 "Private DNS needs Android 9 or newer.",
@@ -1310,12 +1340,19 @@ private fun PrivateDnsCard(
             OutlinedButton(
                 onClick = vm::applyDns,
                 modifier = Modifier.weight(1f),
-            ) { Text("Apply now") }
+            ) { Text("Apply temporarily") }
             OutlinedButton(
                 onClick = vm::restoreDns,
                 modifier = Modifier.weight(1f),
             ) { Text("Restore") }
         }
+        Text(
+            "Apply temporarily overrides the device-wide setting only while this app is open " +
+                "or a boost session is running. Closing the app puts back your previous " +
+                "Automatic, Off or hostname setting.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         OutlinedButton(
             onClick = vm::openDnsSettings,
             modifier = Modifier.fillMaxWidth(),
@@ -1325,7 +1362,7 @@ private fun PrivateDnsCard(
             Text(
                 "To change it from the app, grant the one-time permission below (Developer " +
                     "options + USB debugging). Without it, Apply copies the hostname and opens " +
-                    "the system screen.",
+                    "the system screen, and the app cannot restore that manual change.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1343,8 +1380,8 @@ private fun PrivateDnsCard(
             OutlinedButton(onClick = vm::copyAdbCommand) { Text("Copy ADB command") }
         } else {
             Text(
-                "Secure settings control granted. The setting applies to the whole phone and " +
-                    "stays after this app is closed.",
+                "Secure settings control granted. The change applies to the whole phone while " +
+                    "it is active; closing the app restores your previous setting.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
             )
