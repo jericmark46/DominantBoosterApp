@@ -18,8 +18,8 @@ android {
         // 9+, thermal 10+/11+) degrade gracefully and explain the requirement.
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 5
+        versionName = "1.4"
     }
 
     buildFeatures {
@@ -48,6 +48,15 @@ android {
     lint {
         abortOnError = true
         checkReleaseBuilds = false
+    }
+}
+
+// Produce a clearly named debug APK instead of the default app-debug.apk.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.outputs.forEach { output ->
+            output.outputFileName.set("DominantBoosterApp.apk")
+        }
     }
 }
 

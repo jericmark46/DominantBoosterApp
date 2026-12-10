@@ -7,11 +7,21 @@ requirement. The launcher name and icon come from **Dominant Booster** /
 
 ## What changed in this revision
 
+- Version **1.4 (versionCode 5)** — the home screen is now a fixed dashboard that
+  does not scroll. The MLBB card's **Game / Focus / DND / DNS** chips each open a
+  bottom-sheet modal for that setting, and the **gear at the top right** opens a
+  single sheet with every card and tool. MLBB mode remains a real toggle and
+  still turns itself off when the app closes.
+- Version **1.3 (versionCode 4)** — the **Boost & Play** action now sits centered
+  directly under the MLBB card, and MLBB mode is a real toggle that turns itself
+  off when the app closes. This build also includes the lighter work from 1.2:
+  session-scoped DND, lazy icon decoding, no idle heat polling, rate-limited
+  tidies and a 30-second session heat interval.
 - The dashboard now detects **installed games automatically** (Android's game
   category plus known game publishers) and shows them as a game row when the app
   opens. "Browse all apps" is still there for anything the detector misses.
 - Every setting card has a **? help button** explaining what happens when the
-  toggle is on/off, including what keeps working after the app is closed.
+  toggle is on/off, including what keeps working while the app is in the background.
 - **Shizuku was removed.** Background-process control is now the honest Android
   route: guided App info -> Force stop, the legacy kill below Android 14, and a
   shortcut to **Developer options -> Background process limit**. The app also
@@ -26,6 +36,9 @@ requirement. The launcher name and icon come from **Dominant Booster** /
   CleanBrowsing Family/Security, DNS.SB, LibreDNS, CIRA Canadian Shield,
   BlahDNS, Tiarap, NextDNS (custom) and any custom DoT hostname. WARP is
   explained as a separate VPN app, not a Private DNS hostname.
+- **Lighter app:** lazy icon decoding, no idle heat polling, 30-second thermal
+  reads during a session, a rate-limited tidy, and no per-package binder calls
+  for stop targets. Icons are cached in a small LRU cache.
 - App renamed to **Dominant Booster** and the launcher icon is generated from
   `Angels.png` (legacy mipmaps plus an adaptive icon for Android 8+).
 - **Mobile Legends profile:** a gold dashboard card detects MLBB, selects it and
@@ -68,18 +81,24 @@ $env:ANDROID_HOME = "D:\Android\Sdk"
 .\gradlew.bat test lint assembleDebug
 ```
 
-The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+The APK is written to `app/build/outputs/apk/debug/DominantBoosterApp.apk`.
 
 ## Install
 
-1. Copy `app-debug.apk` to the phone.
+1. Copy `DominantBoosterApp.apk` to the phone.
 2. Allow installing unknown apps for the file manager/browser you use.
-3. Install and open **Dominant Booster**.
-4. If Mobile Legends is installed, tap **Activate MLBB mode**; otherwise pick a
-   game from the detected row or use **Browse all apps**.
-5. Choose network focus, Private DNS, DND and background options.
-6. Run the **Ready check** if you want the current free-RAM number and DND state.
-7. Tap **Boost & Play** and grant VPN consent if network focus is on.
+3. Install and open **Dominant Booster app**.
+4. On the home dashboard, tap the **Game** chip on the MLBB card (or **Activate
+   MLBB mode** if Mobile Legends is installed) to choose the game.
+5. Tap **Focus**, **DND** or **DNS** on that card for a quick modal, or open the
+   **gear at the top right** for every setting and tool.
+6. Tap **Boost & Play** and grant VPN consent if network focus is on.
+7. Run the **Ready check** from the gear sheet if you want the current free-RAM
+   number and DND state.
+
+The home dashboard is intentionally **not scrollable**: it shows the session
+state, the MLBB profile card, the four chips and the centered Boost & Play
+button. Everything else lives in the quick modals and the gear sheet.
 
 The package id remains `com.gameboost` so this build can replace the previous
 GameBoost debug install. The launcher label is `Dominant Booster app`.
@@ -145,6 +164,11 @@ variant `com.vng.mlbbvn`. One tap:
   one-time `WRITE_SECURE_SETTINGS` grant exists;
 - leaves your close and allow lists untouched.
 
+The card button is a **toggle**. Tapping **MLBB mode ON · tap to turn off** resets
+network focus, DND and the DNS preference back to their neutral values (the
+selected game and your lists are kept). **Closing the app turns MLBB mode off
+too**, including on Back, swipe-away from recents, and the finish path.
+
 It does **not** change MLBB graphics, accounts, servers or matchmaking. It is not
 affiliated with Moonton, has no "special connection", priority queue, relay or
 guaranteed lower ping. The TV-style label is a local preset name, not a
@@ -164,10 +188,24 @@ The ready check therefore does only things that really work:
 - safe mode asks the system to stop the apps on your close list;
 - optional **aggressive RAM clear** asks the system to stop every launchable user
   app except the selected game, the network allow list and protected packages
-  (this app, launcher, keyboard, system apps);
+  (this app, launcher, keyboard, system apps). It runs before a boost or from the
+  button, never just from opening the app;
 - verifies DND access and refuses to start a session with DND enabled if access
   is missing;
-- runs once when the app opens (toggle) and before every boost.
+- runs once when the app opens (toggle) and before every boost, but automatic
+  runs share a 5-minute cooldown; the explicit **Run ready check** button always
+  runs the full tidy. This avoids killing apps twice in a row (opening the app,
+  then boosting) and the restart churn that heats the phone.
+- heat monitoring runs only during a session and reads sensors every 30 seconds,
+  not a 10-second loop while the app sits idle.
+- app icons are decoded lazily from a small cache instead of decoding every
+  installed icon at startup, which was the largest CPU/RAM burst on app open.
+- app-kill targets are checked against the already-loaded app list, avoiding one
+  `PackageManager` binder call per package on the UI thread.
+- while a session runs, the local VPN is the only always-on extra; when no session
+  is active the app has no loop, sensor read or VPN running. If network focus
+  itself makes the phone hot on a low-end modem, turn it off — blocked apps
+  retrying connections can wake the radio, and the booster cannot prevent that.
 
 The boost order is: ready check, then DND is applied synchronously, then the game
 opens. That way a notification cannot cover the match while the app is still

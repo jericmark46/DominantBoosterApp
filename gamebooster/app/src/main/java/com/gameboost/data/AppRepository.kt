@@ -6,23 +6,24 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.view.inputmethod.InputMethodManager
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.core.graphics.drawable.toBitmap
 import java.text.Collator
 
 data class AppEntry(
     val packageName: String,
     val label: String,
-    val icon: ImageBitmap?,
     val isSystem: Boolean,
     val isGame: Boolean,
 )
 
 class AppRepository(private val context: Context) {
 
-    private val pm: PackageManager = context.packageManager
+    private val pm = context.packageManager
 
+    /**
+     * Lists launchable apps without decoding icons. Icons are loaded lazily by
+     * [AppIcons] only for rows that are actually on screen, which keeps app
+     * startup cheap on phones with many installed apps.
+     */
     fun launchableApps(): List<AppEntry> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = if (Build.VERSION.SDK_INT >= 33) {
@@ -42,7 +43,6 @@ class AppRepository(private val context: Context) {
                 AppEntry(
                     packageName = info.packageName,
                     label = pm.getApplicationLabel(info).toString(),
-                    icon = iconOf(info),
                     isSystem = isSystemApp(info),
                     isGame = GameDetector.isGame(
                         category = if (Build.VERSION.SDK_INT >= 26) info.category else 0,
@@ -90,10 +90,6 @@ class AppRepository(private val context: Context) {
         }
         return resolved.mapNotNull { it.activityInfo?.packageName }.toSet()
     }
-
-    private fun iconOf(info: ApplicationInfo): ImageBitmap? = runCatching {
-        pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap()
-    }.getOrNull()
 
     private fun isSystemApp(info: ApplicationInfo): Boolean =
         (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0

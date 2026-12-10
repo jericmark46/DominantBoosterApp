@@ -199,8 +199,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.closePackages = closePackages
             prefs.allowPackages = allowPackages
             refreshEnvironment()
-            refreshHeat()
-            memory = PrepController.readMemory(app)
 
             // Safety net: DND belongs to a boost session. If a previous process
             // died without restoring it, put the old filter back now.
@@ -211,7 +209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (prefs.prepOnOpen) {
-                prep = performPrep()
+                prep = performPrep(allowAggressive = false)
             }
         }
     }
@@ -286,6 +284,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         message = notes.joinToString(" ")
+    }
+
+    /** The MLBB card button is a real toggle: on turns it off, off turns it on. */
+    fun toggleMobileLegendsProfile() {
+        if (mlbbMode) clearMobileLegendsProfile() else applyMobileLegendsProfile()
+    }
+
+    /**
+     * Turns MLBB mode off and undoes the three switches the profile set. The
+     * selected game and the close/allow lists are left untouched.
+     */
+    fun clearMobileLegendsProfile(notify: Boolean = true) {
+        val wasOn = mlbbMode || prefs.activeProfileId == GameProfiles.mobileLegends.id
+        mlbbMode = false
+        prefs.activeProfileId = null
+        if (!wasOn) return
+
+        networkFocus = false
+        prefs.networkFocus = false
+
+        dndEnabled = false
+        prefs.dnd = false
+        if (prefs.dndApplied) {
+            DndController.restore(app, prefs)
+        }
+        SessionManager.update { it.copy(dndActive = false) }
+        dndAccess = DndController.hasAccess(app)
+
+        selectDnsProvider(Prefs.DNS_AUTO)
+        dnsAutoApply = false
+        prefs.dnsAutoApply = false
+
+        RunLog.log("PROFILE", "MLBB mode off; focus/dnd/dns preset reset")
+        if (notify) {
+            message = if (SessionManager.state.value.active) {
+                "MLBB mode off. Network focus, DND and the DNS preference are reset. The " +
+                    "running session keeps its VPN until you stop it."
+            } else {
+                "MLBB mode off. Network focus, DND and the DNS preference are reset."
+            }
+        }
     }
 
     fun openPlayStore(packageName: String) {
@@ -455,6 +494,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         DndController.restore(app, prefs)
         SessionManager.update { it.copy(dndActive = false) }
         RunLog.log("DND", "restored on app exit")
+
+        // MLBB mode never survives closing the app.
+        if (mlbbMode || prefs.activeProfileId == GameProfiles.mobileLegends.id) {
+            clearMobileLegendsProfile(notify = false)
+            RunLog.log("PROFILE", "MLBB mode off on app exit")
+        }
     }
 
     fun refreshEnvironment() {
@@ -483,7 +528,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Button action: run the real tidy steps and explain exactly what happened. */
     fun runPrep() {
-        prep = performPrep()
+        prep = performPrep(force = true)
         message = prep?.summary
         // Android reports the new figure a moment later, so refresh the real number.
         viewModelScope.launch {
@@ -492,32 +537,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun performPrep(): PrepResult {
+    /**
+     * The tidy is rate-limited on purpose. Stopping apps makes Android restart
+     * their services, which costs CPU and battery and can make the phone hotter.
+     * The automatic runs (app open and boost) therefore share a cooldown; the
+     * explicit "Run ready check" button always runs the full tidy.
+     */
+    private fun performPrep(force: Boolean = false, allowAggressive: Boolean = true): PrepResult {
         val before = PrepController.readMemory(app)
-        val freed = PrepController.clearOwnCache(app)
+        val now = System.currentTimeMillis()
+        val recentlyTidied = now - prefs.lastPrepAt in 0 until PREP_COOLDOWN_MS
+        val skipTidy = recentlyTidied && !force
+        val aggressive = aggressiveRamClear && allowAggressive
+
+        val freed = if (skipTidy) 0L else PrepController.clearOwnCache(app)
 
         // Safe mode uses the user's close list. Aggressive mode adds every other
         // launchable user app except allowed apps; protected packages are filtered
-        // by resolveTargets. Android 14+ ignores both.
-        val requested = if (aggressiveRamClear) {
-            apps.asSequence()
+        // below. Android 14+ ignores both. Opening the app never uses aggressive
+        // mode: stopping everything just to browse settings would only add churn.
+        val requested = when {
+            skipTidy -> emptySet()
+            aggressive -> apps.asSequence()
                 .filter { !it.isSystem }
                 .map { it.packageName }
                 .filter { it !in allowPackages }
                 .toSet()
-        } else {
-            closePackages
+            else -> closePackages
         }
         val targets = if (requested.isEmpty()) {
             emptySet()
         } else {
-            CloseAppsHelper.resolveTargets(app, prefs, requested)
+            // Use the already-loaded app list for system/protected checks instead
+            // of one PackageManager binder call per package on the UI thread.
+            val systemPackages = apps.asSequence()
+                .filter { it.isSystem }
+                .map { it.packageName }
+                .toSet()
+            val protectedPackages = buildSet {
+                addAll(protectedBase)
+                add(app.packageName)
+                prefs.gamePackage?.let(::add)
+            }
+            PackageRules.stoppableTargets(requested, protectedPackages, systemPackages)
         }
         val killed = if (PrepController.canKillBackground() && targets.isNotEmpty()) {
             CloseAppsHelper.killBackground(app, targets)
         } else {
             0
         }
+        if (!skipTidy) prefs.lastPrepAt = now
 
         val after = PrepController.readMemory(app)
         memory = after
@@ -525,12 +594,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val dndReady = !dndEnabled || dndAccess
 
         val summary = buildString {
-            append("Own cache cleared: ${PrepController.formatBytes(freed)}. ")
+            if (skipTidy) {
+                append("Tidy skipped: it ran less than 5 minutes ago to avoid app restart churn. ")
+            } else {
+                append("Own cache cleared: ${PrepController.formatBytes(freed)}. ")
+            }
             if (targets.isNotEmpty()) {
                 append("Asked Android to stop $killed of ${targets.size} app(s). ")
             }
             if (!PrepController.canKillBackground() &&
-                (closePackages.isNotEmpty() || aggressiveRamClear)
+                !skipTidy &&
+                aggressive
             ) {
                 append(
                     "Android 14+ ignores app-requested stops for other apps, so use App info > " +
@@ -552,8 +626,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val result = PrepResult(before, after, freed, targets.size, killed, dndReady, summary)
         RunLog.log(
             "PREP",
-            "cacheFreed=$freed candidates=${targets.size} killed=$killed " +
-                "aggressive=$aggressiveRamClear before=${before?.availableBytes} " +
+            "cacheFreed=$freed candidates=${targets.size} killed=$killed skip=$skipTidy " +
+                "aggressive=$aggressive before=${before?.availableBytes} " +
                 "after=${after?.availableBytes} dndReady=$dndReady",
         )
         return result
@@ -914,5 +988,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         const val DRIVE_FOLDER_URL =
             "https://drive.google.com/drive/folders/1XQHoH2zgjzBw5XvNaVfraAxOtjn4Njox"
+
+        /** Automatic tidies share this window so killed apps are not restarted in a loop. */
+        private const val PREP_COOLDOWN_MS = 5 * 60_000L
     }
 }

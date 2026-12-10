@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.gameboost.MainActivity
 import com.gameboost.R
+import com.gameboost.data.GameProfiles
 import com.gameboost.data.PackageRules
 import com.gameboost.data.Prefs
 import com.gameboost.diag.ReportBuilder
@@ -157,6 +158,17 @@ class BoostService : VpnService() {
         // restore the previous DND filter instead of leaving the phone silent.
         RunLog.log("SESSION", "task removed from recents; stopping session")
         cleanup()
+        // Closing the app also turns MLBB mode off, including the preset's
+        // focus/DND/DNS switches. Only touch them when the mode was actually on.
+        if (prefs.activeProfileId == GameProfiles.mobileLegends.id) {
+            prefs.activeProfileId = null
+            prefs.networkFocus = false
+            prefs.dnd = false
+            prefs.dnsAutoApply = false
+            prefs.dnsProviderId = Prefs.DNS_AUTO
+            prefs.dnsHostname = ""
+            RunLog.log("PROFILE", "MLBB mode off because the task was removed")
+        }
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
@@ -372,7 +384,7 @@ class BoostService : VpnService() {
         private const val CHANNEL_HEAT = "heat"
         private const val NOTIF_ID = 1001
         private const val HEAT_NOTIF_ID = 1002
-        private const val HEAT_POLL_MS = 10_000L
+        private const val HEAT_POLL_MS = 30_000L
         private const val HEAT_NOTIFY_COOLDOWN_MS = 5 * 60_000L
 
         fun start(context: Context) {

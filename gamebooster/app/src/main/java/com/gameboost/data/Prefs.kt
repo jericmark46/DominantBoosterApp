@@ -114,6 +114,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_AGGRESSIVE_RAM_CLEAR, false)
         set(value) = sp.edit().putBoolean(KEY_AGGRESSIVE_RAM_CLEAR, value).apply()
 
+    /** Last time the background-app stop ran, so it is not repeated in a loop. */
+    var lastPrepAt: Long
+        get() = sp.getLong(KEY_LAST_PREP_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_PREP_AT, value).apply()
+
     var previousDnsMode: String
         get() = sp.getString(KEY_PREV_DNS_MODE, MODE_AUTOMATIC) ?: MODE_AUTOMATIC
         set(value) = sp.edit().putString(KEY_PREV_DNS_MODE, value).apply()
@@ -155,6 +160,7 @@ class Prefs(context: Context) {
         private const val KEY_REPORT_AUTO_UPLOAD = "report_auto_upload"
         private const val KEY_PREP_ON_OPEN = "prep_on_open"
         private const val KEY_AGGRESSIVE_RAM_CLEAR = "aggressive_ram_clear"
+        private const val KEY_LAST_PREP_AT = "last_prep_at"
 
         const val NO_FILTER = -1
         const val DEFAULT_HOST = "1.1.1.1"

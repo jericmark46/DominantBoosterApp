@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -30,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +45,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -62,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,7 +73,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gameboost.MainViewModel
 import com.gameboost.data.AppEntry
+import com.gameboost.data.AppIcons
 import com.gameboost.net.DnsMode
 import com.gameboost.net.PingProtocol
 import com.gameboost.net.PingResult
@@ -88,9 +92,12 @@ import com.gameboost.session.SessionManager
 import com.gameboost.thermal.HeatReader
 import com.gameboost.thermal.HeatReading
 import java.util.Locale
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class Picker { GAME, ALL, CLOSE, ALLOW }
+
+private enum class QuickPanel { FOCUS, DND, DNS }
 
 private data class PingPreset(val label: String, val host: String, val port: Int? = null)
 
@@ -113,10 +120,12 @@ private enum class HelpTopic(val title: String, val body: String) {
         "How network focus works",
         "When ON, a local VPN starts with the boost. The game and allowed apps stay outside " +
             "the tunnel; every other app's IPv4/IPv6 traffic is dropped. A foreground service " +
-            "keeps it running after you close this app, switch to the game or lock the screen. " +
-            "Android shows an ongoing notification with Stop boost. Only one VPN can be active, " +
-            "and blocked apps cannot receive messages or calls. If Android force-stops the app, " +
-            "the VPN disconnects; open the app and boost again.",
+            "keeps it running in the background while you play, even after you switch to the " +
+            "game or lock the screen. Stopping the boost, exiting the booster or removing it " +
+            "from recents closes the tunnel. Android shows an ongoing notification with Stop " +
+            "boost. Only one VPN can be active, and blocked apps cannot receive messages or " +
+            "calls. If Android force-stops the app, the VPN disconnects; open the app and " +
+            "boost again.",
     ),
     PROCESSES(
         "Background processes",
@@ -149,7 +158,7 @@ private enum class HelpTopic(val title: String, val body: String) {
     HEAT(
         "Heat monitor",
         "Battery temperature, thermal status and headroom come from Android sensors and are " +
-            "read every 10 seconds during a session. The app only gives advice: lower graphics " +
+            "read every 30 seconds during a session. The app only gives advice: lower graphics " +
             "and FPS, reduce brightness, stop charging, remove the case. It cannot cool the CPU " +
             "or battery, and some phones report Unavailable or NaN, shown as a dash.",
     ),
@@ -164,25 +173,31 @@ private enum class HelpTopic(val title: String, val body: String) {
         "Ready check and memory",
         "On opening the app and before every boost, the ready check reads real free-RAM figures, " +
             "clears only this app's cache and, on Android 13 and older, asks the system to stop " +
-            "the apps on your close list. Android 14+ ignores app-requested kills; use App info " +
-            "> Force stop or Developer options > Background process limit. Aggressive mode adds " +
-            "every launchable user app except the game, allowed apps and protected system pieces, " +
-            "but it can stop alarms, chats or downloads until they restart. It also verifies Do " +
-            "Not Disturb access and blocks the boost if DND is on but not granted. No normal app " +
-            "can free another app's RAM or multiply memory; Android manages that itself. The " +
-            "numbers shown are the real MemoryInfo values.",
+            "the apps on your close list. Automatic runs share a 5-minute cooldown because " +
+            "repeatedly stopping apps makes Android restart them, which costs CPU, battery and " +
+            "heat; the Run ready check button always runs the full check. Android 14+ ignores " +
+            "app-requested kills; use App info > Force stop or Developer options > Background " +
+            "process limit. Aggressive mode adds every launchable user app except the game, " +
+            "allowed apps and protected system pieces, but it only runs before a boost or from " +
+            "this card, never just from opening the app, and it can stop alarms, chats or " +
+            "downloads until they restart. It also verifies Do Not Disturb access and blocks " +
+            "the boost if DND is on but not granted. No normal app can free another app's RAM " +
+            "or multiply memory; Android manages that itself. The numbers shown are the real " +
+            "MemoryInfo values.",
     ),
     MLBB(
         "Mobile Legends profile",
         "One tap selects the Mobile Legends installed on this phone, turns on network focus and " +
             "Do Not Disturb, and prefers Cloudflare Private DNS (applied only when the one-time " +
-            "ADB grant is present). It does not change in-game graphics or your account. This is " +
-            "a fan-made local tool: it is not affiliated with Moonton, has no special server " +
-            "route, no priority matchmaking and no official connection, and cannot guarantee a " +
-            "lower ping. MLBB's own network indicator is the source of truth. In-game tips: use " +
-            "stable Wi-Fi 5 GHz or mobile data, pick a graphics/FPS level the phone can hold, do " +
-            "not charge while the phone is hot, and remove a thick case. Close unneeded apps with " +
-            "App info > Force stop or the Developer options limit.",
+            "ADB grant is present). Tapping the same button again turns the mode off: it resets " +
+            "network focus, DND and the DNS preference. Closing the app also turns the mode off. " +
+            "It does not change in-game graphics or your account. This is a fan-made local " +
+            "tool: it is not affiliated with Moonton, has no special server route, no priority " +
+            "matchmaking and no official connection, and cannot guarantee a lower ping. MLBB's " +
+            "own network indicator is the source of truth. In-game tips: use stable Wi-Fi 5 GHz " +
+            "or mobile data, pick a graphics/FPS level the phone can hold, do not charge while " +
+            "the phone is hot, and remove a thick case. Close unneeded apps with App info > " +
+            "Force stop or the Developer options limit.",
     ),
     REPORT(
         "Run reports and Drive upload",
@@ -206,6 +221,8 @@ fun DominantBoosterScreen(
     val session by vm.session.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var showVpnWarning by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var quickPanel by remember { mutableStateOf<QuickPanel?>(null) }
     var picker by remember { mutableStateOf<Picker?>(null) }
     var helpTopic by remember { mutableStateOf<HelpTopic?>(null) }
 
@@ -213,13 +230,6 @@ fun DominantBoosterScreen(
         val msg = vm.message ?: return@LaunchedEffect
         snackbar.showSnackbar(msg)
         vm.message = null
-    }
-
-    LaunchedEffect(session.active) {
-        while (true) {
-            if (!session.active) vm.refreshHeat()
-            delay(10_000)
-        }
     }
 
     Scaffold(
@@ -240,17 +250,27 @@ fun DominantBoosterScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                     titleContentColor = MaterialTheme.colorScheme.onBackground,
                 ),
+                actions = {
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "All settings and tools",
+                        )
+                    }
+                },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
+        // Deliberately not scrollable: the home screen is a compact dashboard.
+        // Detailed cards live in the settings sheet behind the top-right gear
+        // and in the chip dialogs on the dominant profile card.
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SessionCard(
                 state = session,
@@ -260,70 +280,39 @@ fun DominantBoosterScreen(
 
             MobileLegendsCard(
                 vm = vm,
-                onActivate = vm::applyMobileLegendsProfile,
+                onToggle = vm::toggleMobileLegendsProfile,
+                onGame = {
+                    picker = if (vm.games.isEmpty()) Picker.ALL else Picker.GAME
+                },
+                onFocus = { quickPanel = QuickPanel.FOCUS },
+                onDnd = { quickPanel = QuickPanel.DND },
+                onDns = { quickPanel = QuickPanel.DNS },
                 onInstall = { vm.openPlayStore("com.mobile.legends") },
                 onHelp = { helpTopic = HelpTopic.MLBB },
             )
 
-            PrepCard(vm = vm, onHelp = { helpTopic = HelpTopic.PREP })
-
-            DetectedGamesCard(
-                vm = vm,
-                onHelp = { helpTopic = HelpTopic.GAMES },
-                onBrowseGames = { picker = Picker.GAME },
-                onBrowseAll = { picker = Picker.ALL },
-            )
-
-            NetworkFocusCard(
-                vm = vm,
-                onHelp = { helpTopic = HelpTopic.NETWORK },
-                onPickAllowList = { picker = Picker.ALLOW },
-            )
-
-            BackgroundProcessesCard(
-                vm = vm,
-                onHelp = { helpTopic = HelpTopic.PROCESSES },
-                onPickCloseList = { picker = Picker.CLOSE },
-            )
-
-            PrivateDnsCard(
-                vm = vm,
-                onHelp = { helpTopic = HelpTopic.DNS },
-            )
-
-            DndCard(
-                vm = vm,
-                onHelp = { helpTopic = HelpTopic.DND },
-            )
-
-            HeatCard(reading = session.heat ?: vm.heat, onHelp = { helpTopic = HelpTopic.HEAT })
-
-            PingCard(
-                vm = vm,
-                duringSession = session.active,
-                onHelp = { helpTopic = HelpTopic.PING },
-            )
-
-            ReportCard(vm = vm, onHelp = { helpTopic = HelpTopic.REPORT })
-
+            // Primary action, centered right below the MLBB mode button so it is
+            // the first thing visible when the app opens.
             Button(
                 onClick = {
                     if (vm.networkFocus) showVpnWarning = true else onBoost()
                 },
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
+                    .align(Alignment.CenterHorizontally)
+                    .height(56.dp)
+                    .widthIn(min = 260.dp),
             ) {
                 Text("Boost & Play", style = MaterialTheme.typography.titleMedium)
             }
 
+            Spacer(Modifier.weight(1f))
             Text(
-                "Dominant Booster app · everything stays on this phone. No fake RAM, FPS or " +
-                    "temperature numbers. Force-stopped apps stay stopped until you open them again.",
+                "Chips open one setting · the gear opens every tool",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -336,8 +325,9 @@ fun DominantBoosterScreen(
                     "Android allows one VPN at a time, so any other VPN will disconnect while " +
                         "boosting. Apps inside the tunnel will not receive messages, calls or " +
                         "updates. Your game and the allowed apps stay outside the tunnel. The VPN " +
-                        "runs on this device and sends nothing to a server. It keeps working after " +
-                        "you close this app; use the ongoing notification to stop it.",
+                        "runs on this device and sends nothing to a server. It runs in the " +
+                        "background while you play; stopping the boost, exiting the booster or " +
+                        "removing it from recents closes it.",
                 )
             },
             confirmButton = {
@@ -363,6 +353,129 @@ fun DominantBoosterScreen(
                 TextButton(onClick = { helpTopic = null }) { Text("Got it") }
             },
         )
+    }
+
+    quickPanel?.let { panel ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { quickPanel = null },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+            ) {
+                when (panel) {
+                    QuickPanel.FOCUS -> NetworkFocusCard(
+                        vm = vm,
+                        onHelp = { helpTopic = HelpTopic.NETWORK },
+                        onPickAllowList = {
+                            quickPanel = null
+                            picker = Picker.ALLOW
+                        },
+                    )
+
+                    QuickPanel.DND -> DndCard(
+                        vm = vm,
+                        onHelp = { helpTopic = HelpTopic.DND },
+                    )
+
+                    QuickPanel.DNS -> PrivateDnsCard(
+                        vm = vm,
+                        onHelp = { helpTopic = HelpTopic.DNS },
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showSettings) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSettings = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight(0.94f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    "All settings & tools",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "Every dashboard card lives here and keeps the same real behavior.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                DetectedGamesCard(
+                    vm = vm,
+                    onHelp = { helpTopic = HelpTopic.GAMES },
+                    onBrowseGames = {
+                        showSettings = false
+                        picker = Picker.GAME
+                    },
+                    onBrowseAll = {
+                        showSettings = false
+                        picker = Picker.ALL
+                    },
+                )
+
+                PrepCard(vm = vm, onHelp = { helpTopic = HelpTopic.PREP })
+
+                NetworkFocusCard(
+                    vm = vm,
+                    onHelp = { helpTopic = HelpTopic.NETWORK },
+                    onPickAllowList = {
+                        showSettings = false
+                        picker = Picker.ALLOW
+                    },
+                )
+
+                BackgroundProcessesCard(
+                    vm = vm,
+                    onHelp = { helpTopic = HelpTopic.PROCESSES },
+                    onPickCloseList = {
+                        showSettings = false
+                        picker = Picker.CLOSE
+                    },
+                )
+
+                PrivateDnsCard(vm = vm, onHelp = { helpTopic = HelpTopic.DNS })
+
+                DndCard(vm = vm, onHelp = { helpTopic = HelpTopic.DND })
+
+                HeatCard(
+                    reading = session.heat ?: vm.heat,
+                    onHelp = { helpTopic = HelpTopic.HEAT },
+                )
+
+                PingCard(
+                    vm = vm,
+                    duringSession = session.active,
+                    onHelp = { helpTopic = HelpTopic.PING },
+                )
+
+                ReportCard(vm = vm, onHelp = { helpTopic = HelpTopic.REPORT })
+
+                Text(
+                    "Dominant Booster app · everything stays on this phone. No fake RAM, FPS or " +
+                        "temperature numbers. Force-stopped apps stay stopped until you open them " +
+                        "again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 
     when (picker) {
@@ -436,11 +549,11 @@ private fun SessionCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 if (active) "Boost active" else "Ready to boost",
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = content,
             )
@@ -448,22 +561,10 @@ private fun SessionCard(
                 if (active) {
                     gameLabel ?: state.gamePackage ?: "Session running"
                 } else {
-                    "Pick a detected game, check the settings below and start a session."
+                    "Pick a game from the Game chip, then tap Boost & Play."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = content.copy(alpha = 0.85f),
-            )
-            Text(
-                if (active) {
-                    "DND lasts only for this session. Stopping the boost or exiting the app " +
-                        "restores your previous filter; network focus keeps running while the " +
-                        "game stays open. Use the ongoing notification to stop."
-                } else {
-                    "Settings on this page stay saved. DND turns on only after you start a " +
-                        "game, and it is restored when the session stops or you exit the app."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = content.copy(alpha = 0.7f),
             )
             if (active) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -487,6 +588,13 @@ private fun SessionCard(
                 ) {
                     Text("Stop boost")
                 }
+            } else {
+                Text(
+                    "Settings stay saved. DND and network focus start only with the boost and " +
+                        "end when you stop or exit the app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = content.copy(alpha = 0.7f),
+                )
             }
         }
     }
@@ -592,7 +700,11 @@ private fun ToggleRow(
 @Composable
 private fun MobileLegendsCard(
     vm: MainViewModel,
-    onActivate: () -> Unit,
+    onToggle: () -> Unit,
+    onGame: () -> Unit,
+    onFocus: () -> Unit,
+    onDnd: () -> Unit,
+    onDns: () -> Unit,
     onInstall: () -> Unit,
     onHelp: () -> Unit,
 ) {
@@ -612,8 +724,8 @@ private fun MobileLegendsCard(
         Column(
             modifier = Modifier
                 .background(Brush.linearGradient(listOf(navy, blue)))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (game != null) {
@@ -638,13 +750,21 @@ private fun MobileLegendsCard(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        if (installed) "Ready for MLBB" else "MLBB not installed",
+                        when {
+                            vm.mlbbMode -> "MLBB mode is ON"
+                            installed -> "Ready for MLBB"
+                            else -> "MLBB not installed"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
                     Text(
-                        if (selected) "Selected on the dashboard" else "One tap sets the phone up",
+                        when {
+                            vm.mlbbMode -> "Tap the button to turn the mode off"
+                            selected -> "Selected on the dashboard"
+                            else -> "One tap sets the phone up"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.72f),
                     )
@@ -653,29 +773,28 @@ private fun MobileLegendsCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ProfileChip("Game", selected)
-                ProfileChip("Focus", vm.networkFocus)
-                ProfileChip("DND", vm.dndEnabled && vm.dndAccess)
-                ProfileChip("DNS", vm.dnsAutoApply)
+                ProfileChip("Game", selected, onClick = onGame)
+                ProfileChip("Focus", vm.networkFocus, onClick = onFocus)
+                ProfileChip("DND", vm.dndEnabled && vm.dndAccess, onClick = onDnd)
+                ProfileChip("DNS", vm.dnsAutoApply, onClick = onDns)
             }
-
-            Text(
-                "Selects MLBB, blocks other apps from the network with a local VPN, arms DND and " +
-                    "prefers Cloudflare DNS for lookups. Heat, ping and background checks stay ready.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.82f),
-            )
 
             if (installed) {
                 Button(
-                    onClick = onActivate,
+                    onClick = onToggle,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = gold,
                         contentColor = Color(0xFF191307),
                     ),
                 ) {
-                    Text(if (vm.mlbbMode) "MLBB mode on · re-apply" else "Activate MLBB mode")
+                    Text(
+                        if (vm.mlbbMode) {
+                            "MLBB mode ON · tap to turn off"
+                        } else {
+                            "Activate MLBB mode"
+                        },
+                    )
                 }
             } else {
                 OutlinedButton(
@@ -690,7 +809,7 @@ private fun MobileLegendsCard(
 
             Text(
                 "Fan-made · not affiliated with Moonton · no special server, priority match or " +
-                    "guaranteed ping. MLBB's own network indicator is the source of truth.",
+                    "guaranteed ping.",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.55f),
             )
@@ -699,13 +818,17 @@ private fun MobileLegendsCard(
 }
 
 @Composable
-private fun ProfileChip(label: String, on: Boolean) {
+private fun ProfileChip(label: String, on: Boolean, onClick: (() -> Unit)? = null) {
     val background = if (on) Color(0xFFF4C542) else Color.White.copy(alpha = 0.12f)
     val foreground = if (on) Color(0xFF191307) else Color.White.copy(alpha = 0.7f)
-    Surface(color = background, shape = RoundedCornerShape(50)) {
+    Surface(
+        color = background,
+        shape = RoundedCornerShape(50),
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+    ) {
         Text(
             "$label ${if (on) "on" else "off"}",
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             style = MaterialTheme.typography.labelSmall,
             color = foreground,
         )
@@ -773,7 +896,8 @@ private fun PrepCard(vm: MainViewModel, onHelp: () -> Unit) {
         HorizontalDivider()
         ToggleRow(
             title = "Aggressive RAM clear (Android 13 and older)",
-            subtitle = "Also asks Android to stop other user apps, not just your close list. Alarms, " +
+            subtitle = "Also asks Android to stop other user apps, not just your close list. It is " +
+                "used before a boost or from this card, never just from opening the app. Alarms, " +
                 "chats or downloads may pause until they restart. Android 14+ ignores it.",
             checked = vm.aggressiveRamClear,
             onCheckedChange = vm::updateAggressiveRamClear,
@@ -781,7 +905,8 @@ private fun PrepCard(vm: MainViewModel, onHelp: () -> Unit) {
         ToggleRow(
             title = "Tidy when the app opens",
             subtitle = "Clears this app's cache and stops apps on your close list when Android still " +
-                "allows it. Runs once per app start.",
+                "allows it. Automatic runs are limited to once every 5 minutes so stopped apps " +
+                "are not restarted in a loop.",
             checked = vm.prepOnOpen,
             onCheckedChange = vm::updatePrepOnOpen,
         )
@@ -1018,9 +1143,10 @@ private fun NetworkFocusCard(
             )
         }
         Text(
-            "Runs in the foreground service and keeps working when this app is closed or the " +
-                "screen is locked. Only one VPN can be active. Blocked apps cannot send or " +
-                "receive messages or calls. Google Play services and Play Games are always allowed.",
+            "Runs in the foreground service and keeps working while the app is in the " +
+                "background (for example while you play) or the screen is locked. Only one VPN " +
+                "can be active. Blocked apps cannot send or receive messages or calls. Google " +
+                "Play services and Play Games are always allowed.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1100,7 +1226,8 @@ private fun BackgroundProcessesCard(
         HorizontalDivider()
         Text(
             "Battery optimization: ${if (vm.batteryExempt) "exempt" else "not exempt"}. " +
-                "Exempting the app helps the foreground service survive when the app is closed.",
+                "Exempting the app helps the foreground service survive while a session is in " +
+                    "the background.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1284,7 +1411,7 @@ private fun HeatCard(reading: HeatReading?, onHelp: () -> Unit) {
             )
         }
         Text(
-            (reading?.let(HeatReader::advice)) ?: "Sensors are read every 10 seconds while a session runs. " +
+            (reading?.let(HeatReader::advice)) ?: "Sensors are read every 30 seconds while a session runs. " +
                 "Values depend on the phone and can be unavailable.",
             style = MaterialTheme.typography.bodySmall,
             color = if (reading != null && HeatReader.isHot(reading)) {
@@ -1476,10 +1603,21 @@ private fun describePing(result: PingResult): String {
 
 @Composable
 private fun AppIcon(app: AppEntry, size: Dp = 40.dp) {
-    val icon: ImageBitmap? = app.icon
+    val context = LocalContext.current
+    // Decode on demand and reuse the LRU cache; no icon work at app startup.
+    val icon by produceState(
+        initialValue = AppIcons.cached(app.packageName),
+        app.packageName,
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                AppIcons.load(context, app.packageName)
+            }
+        }
+    }
     if (icon != null) {
         Image(
-            bitmap = icon,
+            bitmap = icon!!,
             contentDescription = null,
             modifier = Modifier
                 .size(size)
