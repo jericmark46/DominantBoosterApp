@@ -1,0 +1,3 @@
+# Locally downloaded Android SDK / Gradle toolchains.
+# These are large binaries and must not be committed (GitHub rejects files >100 MB).
+tools/
