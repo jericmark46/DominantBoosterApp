@@ -1,0 +1,3 @@
+# Split APK chunks must stay byte-for-byte identical: never text-convert them.
+*.part* -text -diff binary
+*.apk -text -diff binary
