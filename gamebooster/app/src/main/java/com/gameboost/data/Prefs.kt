@@ -130,6 +130,56 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_LAST_PREP_AT, 0L)
         set(value) = sp.edit().putLong(KEY_LAST_PREP_AT, value).apply()
 
+    /** Temporarily set Android's Background process limit (and Developer options) while boosting. */
+    var autoProcessLimit: Boolean
+        get() = sp.getBoolean(KEY_AUTO_PROCESS_LIMIT, true)
+        set(value) = sp.edit().putBoolean(KEY_AUTO_PROCESS_LIMIT, value).apply()
+
+    /** Turn Developer options OFF when boost ends (default true per user's choice); false restores prior value. */
+    var closeDevOptionsAfter: Boolean
+        get() = sp.getBoolean(KEY_CLOSE_DEV_OPTIONS_AFTER, true)
+        set(value) = sp.edit().putBoolean(KEY_CLOSE_DEV_OPTIONS_AFTER, value).apply()
+
+    /** End boost and restore limit/Developer options after game stays out of foreground for a grace period. */
+    var autoCloseOutOfGame: Boolean
+        get() = sp.getBoolean(KEY_AUTO_CLOSE_OUT_OF_GAME, true)
+        set(value) = sp.edit().putBoolean(KEY_AUTO_CLOSE_OUT_OF_GAME, value).apply()
+
+    /** Allow Tasker, MacroDroid, game launchers, deep links and other apps to trigger boost sessions. */
+    var allowExternalApps: Boolean
+        get() = sp.getBoolean(KEY_ALLOW_EXTERNAL_APPS, true)
+        set(value) = sp.edit().putBoolean(KEY_ALLOW_EXTERNAL_APPS, value).apply()
+
+    /** User-chosen process limit value (-1 = standard, 0 = none, 1..4 = max N). */
+    var processLimitValue: Int
+        get() = sp.getInt(KEY_PROCESS_LIMIT_VALUE, DEFAULT_PROCESS_LIMIT)
+        set(value) = sp.edit().putInt(KEY_PROCESS_LIMIT_VALUE, value).apply()
+
+    /** True while a session snapshot of limit/Developer options still needs restoring. */
+    var limitOverridden: Boolean
+        get() = sp.getBoolean(KEY_LIMIT_OVERRIDDEN, false)
+        set(value) = sp.edit().putBoolean(KEY_LIMIT_OVERRIDDEN, value).apply()
+
+    /** Process limit reported by system_server before this session changed it. */
+    var prevProcessLimit: Int
+        get() = sp.getInt(KEY_PREV_PROCESS_LIMIT, -1)
+        set(value) = sp.edit().putInt(KEY_PREV_PROCESS_LIMIT, value).apply()
+
+    /** Raw development_settings_enabled value before this session changed it (0 or 1). */
+    var prevDevOptionsEnabled: Int
+        get() = sp.getInt(KEY_PREV_DEV_OPTIONS, 0)
+        set(value) = sp.edit().putInt(KEY_PREV_DEV_OPTIONS, value).apply()
+
+    /** Process limit this session asked Android to apply. */
+    var appliedProcessLimit: Int
+        get() = sp.getInt(KEY_APPLIED_PROCESS_LIMIT, DEFAULT_PROCESS_LIMIT)
+        set(value) = sp.edit().putInt(KEY_APPLIED_PROCESS_LIMIT, value).apply()
+
+    /** True only after system_server confirmed setProcessLimit for this session. */
+    var limitAppliedInSession: Boolean
+        get() = sp.getBoolean(KEY_LIMIT_APPLIED_SESSION, false)
+        set(value) = sp.edit().putBoolean(KEY_LIMIT_APPLIED_SESSION, value).apply()
+
     var previousDnsMode: String
         get() = sp.getString(KEY_PREV_DNS_MODE, MODE_AUTOMATIC) ?: MODE_AUTOMATIC
         set(value) = sp.edit().putString(KEY_PREV_DNS_MODE, value).apply()
@@ -173,6 +223,18 @@ class Prefs(context: Context) {
         private const val KEY_PREP_ON_OPEN = "prep_on_open"
         private const val KEY_AGGRESSIVE_RAM_CLEAR = "aggressive_ram_clear"
         private const val KEY_LAST_PREP_AT = "last_prep_at"
+        private const val KEY_AUTO_PROCESS_LIMIT = "auto_process_limit"
+        private const val KEY_CLOSE_DEV_OPTIONS_AFTER = "close_dev_options_after"
+        private const val KEY_AUTO_CLOSE_OUT_OF_GAME = "auto_close_out_of_game"
+        private const val KEY_ALLOW_EXTERNAL_APPS = "allow_external_apps"
+        private const val KEY_PROCESS_LIMIT_VALUE = "process_limit_value"
+        private const val KEY_LIMIT_OVERRIDDEN = "limit_overridden"
+        private const val KEY_PREV_PROCESS_LIMIT = "prev_process_limit"
+        private const val KEY_PREV_DEV_OPTIONS = "prev_dev_options_enabled"
+        private const val KEY_APPLIED_PROCESS_LIMIT = "applied_process_limit"
+        private const val KEY_LIMIT_APPLIED_SESSION = "limit_applied_session"
+
+        const val DEFAULT_PROCESS_LIMIT = 1
 
         const val NO_FILTER = -1
         const val DEFAULT_HOST = "1.1.1.1"

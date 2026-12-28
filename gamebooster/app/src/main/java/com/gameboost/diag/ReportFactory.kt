@@ -4,8 +4,11 @@ import android.content.Context
 import android.os.Build
 import com.gameboost.BuildConfig
 import com.gameboost.closeapps.DeveloperOptionsHelper
+import com.gameboost.closeapps.ProcessLimitController
+import com.gameboost.closeapps.ProcessLimitOptions
 import com.gameboost.data.GameProfiles
 import com.gameboost.data.Prefs
+import com.gameboost.data.UsageAccessReader
 import com.gameboost.dnd.DndController
 import com.gameboost.net.PrivateDnsController
 import com.gameboost.session.SessionManager
@@ -75,6 +78,12 @@ object ReportFactory {
                 batteryExempt = DeveloperOptionsHelper.isIgnoringBatteryOptimizations(context),
                 closePackages = prefs.closePackages.sorted(),
                 allowPackages = prefs.allowPackages.sorted(),
+                usageAccess = UsageAccessReader.hasAccess(context),
+                autoProcessLimit = prefs.autoProcessLimit,
+                processLimitChoice = ProcessLimitOptions.label(prefs.processLimitValue),
+                currentProcessLimit = ProcessLimitController.readCurrentLimit()
+                    ?.let(ProcessLimitOptions::label) ?: "unreadable",
+                setProcessLimitGranted = ProcessLimitController.hasLimitPermission(context),
             ),
             games = emptyList(),
             appCount = 0,

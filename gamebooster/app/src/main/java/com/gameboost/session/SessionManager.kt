@@ -21,6 +21,9 @@ object SessionManager {
         val startedAt: Long = 0L,
         val heat: HeatReading? = null,
         val notice: String? = null,
+        val processLimitActive: Boolean = false,
+        val processLimitLabel: String? = null,
+        val developerOptionsSessionOn: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State())

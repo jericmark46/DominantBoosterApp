@@ -7,9 +7,11 @@ import android.os.PowerManager
 import android.provider.Settings
 
 /**
- * Android has no public API that force-stops another app on Android 14+. Instead
- * of requiring Shizuku, the app explains the Developer Options route and offers
- * shortcuts. Private DNS control uses the same one-time ADB grant.
+ * Android has no public API that force-stops another app on Android 14+. For
+ * background limits, [ProcessLimitController] uses Android's own process-limit
+ * override during a boost session and restores it on exit. This helper handles
+ * Developer options shortcuts, battery exemption and the WRITE_SECURE_SETTINGS
+ * ADB command (used by Private DNS). No Shizuku or Accessibility bridge is used.
  */
 object DeveloperOptionsHelper {
 

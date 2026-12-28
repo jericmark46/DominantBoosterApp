@@ -8,8 +8,11 @@ package com.gameboost.data
  */
 object GameDetector {
 
-    /** Same value as [android.content.pm.ApplicationInfo.CATEGORY_GAME]. */
-    const val CATEGORY_GAME = 2
+    /** Same value as [android.content.pm.ApplicationInfo.CATEGORY_GAME] (0, not 2). */
+    const val CATEGORY_GAME = 0
+
+    /** Same value as [android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED] (-1). */
+    const val CATEGORY_UNDEFINED = -1
 
     /**
      * Package prefixes used by popular game publishers. A package matches when it
@@ -84,11 +87,20 @@ object GameDetector {
         "com.terraria",
     )
 
-    /** Apps that look like games by name or category but are stores/launchers. */
+    /**
+     * Apps that must never be listed as games: stores/launchers plus major video/social
+     * apps whose manifest category or mislabeling can otherwise misclassify them.
+     */
     private val NEVER_GAMES: Set<String> = setOf(
         "com.google.android.play.games",
         "com.valvesoftware.android.steam.community",
         "com.epicgames.portal",
+        "com.android.vending",
+        "com.google.android.youtube",
+        "app.revanced.android.youtube",
+        "com.ss.android.ugc.trill",
+        "com.zhiliaoapp.musically",
+        "com.ss.android.ugc.aweme",
     )
 
     fun isGame(category: Int, packageName: String): Boolean {

@@ -41,6 +41,13 @@ object CloseAppsHelper {
         val repo = AppRepository(context)
         val protectedPackages = repo.protectedPackages(prefs.gamePackage)
         val systemPackages = requested.filter { repo.isSystemPackage(it) }.toSet()
-        return PackageRules.stoppableTargets(requested, protectedPackages, systemPackages)
+        return PackageRules.stoppableTargets(
+            requested,
+            protectedPackages,
+            systemPackages,
+            prefs.allowPackages,
+            context.packageName,
+            gamePackage = prefs.gamePackage,
+        )
     }
 }

@@ -5,12 +5,15 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -18,12 +21,14 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.gameboost.MainActivity
 import com.gameboost.R
-import com.gameboost.data.GameProfiles
 import com.gameboost.data.PackageRules
 import com.gameboost.data.Prefs
+import com.gameboost.data.UsageAccessReader
 import com.gameboost.diag.ReportBuilder
 import com.gameboost.diag.ReportFactory
 import com.gameboost.diag.ReportUploader
+import com.gameboost.closeapps.ProcessLimitController
+import com.gameboost.closeapps.ProcessLimitOptions
 import com.gameboost.diag.RunLog
 import com.gameboost.dnd.DndController
 import com.gameboost.net.PrivateDnsController
@@ -36,6 +41,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Session coordinator. It is a VpnService because network focus needs one, but
@@ -47,9 +53,12 @@ class BoostService : VpnService() {
     private lateinit var prefs: Prefs
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var heatJob: Job? = null
+    private var autoCloseJob: Job? = null
     private var tunnel: ParcelFileDescriptor? = null
     private var cleanedUp = false
     private var lastHeatNotifyAt = 0L
+    private var gameSeenInSession = false
+    private var lastGameForegroundMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -111,6 +120,28 @@ class BoostService : VpnService() {
             },
         )
 
+        val limitResult = if (prefs.autoProcessLimit) {
+            ProcessLimitController.applyForSession(this, prefs, prefs.processLimitValue)
+        } else {
+            null
+        }
+        RunLog.log(
+            "PROCESS",
+            when {
+                limitResult == null -> "auto process limit off for this session"
+                limitResult.limitApplied ->
+                    "process limit applied (${ProcessLimitOptions.label(limitResult.activeLimit)}); " +
+                        "developerOptions=${limitResult.developerOptionsOn}"
+                limitResult.limitPermissionGranted ->
+                    "setProcessLimit was not confirmed by system_server on this phone"
+                else -> "SET_PROCESS_LIMIT permission not granted; limit unchanged"
+            } + if (limitResult != null && !limitResult.secureSettingsGranted) {
+                "; WRITE_SECURE_SETTINGS not granted so Developer options menu not toggled"
+            } else {
+                ""
+            },
+        )
+
         val vpn = if (prefs.networkFocus) establishVpn() else false
         RunLog.log(
             "VPN",
@@ -127,15 +158,32 @@ class BoostService : VpnService() {
             if (prefs.networkFocus && !vpn) {
                 add("Network focus could not start. VPN permission may have been revoked.")
             }
+            if (limitResult != null && !limitResult.limitApplied) {
+                add(
+                    if (!limitResult.limitPermissionGranted) {
+                        "Background process limit needs its one-time ADB grant; open the Background apps card."
+                    } else {
+                        "This phone did not apply the background process limit."
+                    },
+                )
+            }
         }
         SessionManager.update {
             it.copy(
                 vpnEstablished = vpn,
-                notice = notices.takeIf { it.isNotEmpty() }?.joinToString(" "),
+                notice = notices.takeIf { n -> n.isNotEmpty() }?.joinToString(" "),
+                processLimitActive = limitResult?.limitApplied ?: false,
+                processLimitLabel = limitResult
+                    ?.takeIf { r -> r.limitApplied }
+                    ?.let { r -> ProcessLimitOptions.label(r.activeLimit) },
+                developerOptionsSessionOn = limitResult?.developerOptionsOn ?: false,
             )
         }
+        // Refresh the ongoing notification so it shows the active process limit.
+        startAsForeground()
 
         startHeatLoop()
+        startAutoCloseLoop()
 
         return START_STICKY
     }
@@ -158,16 +206,17 @@ class BoostService : VpnService() {
         // restore the previous DND filter instead of leaving the phone silent.
         RunLog.log("SESSION", "task removed from recents; stopping session")
         cleanup()
-        // Closing the app also turns MLBB mode off, including the preset's
-        // focus/DND/DNS switches. Only touch them when the mode was actually on.
-        if (prefs.activeProfileId == GameProfiles.mobileLegends.id) {
+        // Closing the app also turns an active game preset off, including the
+        // preset's focus/DND/DNS switches. Only touch them when a preset was on.
+        if (prefs.activeProfileId != null) {
             prefs.activeProfileId = null
             prefs.networkFocus = false
             prefs.dnd = false
             prefs.dnsAutoApply = false
             prefs.dnsProviderId = Prefs.DNS_AUTO
             prefs.dnsHostname = ""
-            RunLog.log("PROFILE", "MLBB mode off because the task was removed")
+            prefs.autoProcessLimit = false
+            RunLog.log("PROFILE", "game preset off because the task was removed")
         }
         stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -234,6 +283,80 @@ class BoostService : VpnService() {
         }
     }
 
+    /**
+     * Watches UsageStats MOVE_TO_FOREGROUND events while boosting. When the user
+     * leaves the boosted game for [GameExitPolicy.DEFAULT_GRACE_MS] continuously
+     * (and screen is on), it ends the boost, restores the old process limit and
+     * closes Developer options. Needs the optional "Usage access" permission;
+     * without it this loop quietly does nothing and manual/Stop restore works.
+     */
+    private fun startAutoCloseLoop() {
+        if (autoCloseJob?.isActive == true) return
+        gameSeenInSession = false
+        lastGameForegroundMs = 0L
+        autoCloseJob = scope.launch {
+            while (isActive) {
+                delay(GameExitPolicy.POLL_INTERVAL_MS)
+                if (!prefs.autoCloseOutOfGame || cleanedUp) continue
+                if (!UsageAccessReader.hasAccess(this@BoostService)) continue
+                val pm = getSystemService(PowerManager::class.java)
+                if (pm != null && !pm.isInteractive) continue
+
+                val game = prefs.gamePackage ?: SessionManager.state.value.gamePackage
+                if (game.isNullOrBlank()) continue
+                val now = System.currentTimeMillis()
+                val events = withContext(Dispatchers.IO) {
+                    val usm = getSystemService(UsageStatsManager::class.java)
+                        ?: return@withContext emptyList()
+                    val list = ArrayList<FgEvent>()
+                    runCatching {
+                        val it: UsageEvents? = usm.queryEvents(now - GameExitPolicy.EVENT_LOOKBACK_MS, now)
+                        val ev = UsageEvents.Event()
+                        while (it != null && it.hasNextEvent()) {
+                            it.getNextEvent(ev)
+                            if (ev.eventType == GameExitPolicy.EVENT_MOVE_TO_FOREGROUND &&
+                                ev.packageName != null
+                            ) {
+                                list.add(FgEvent(ev.packageName.toString(), ev.eventType, ev.timeStamp))
+                            }
+                        }
+                    }
+                    list
+                }
+                val summary = GameExitPolicy.summarize(events, game)
+                val sessionStart = SessionManager.state.value.startedAt
+                val seenNow = summary.foregroundPackage == game ||
+                    (sessionStart > 0L && summary.lastGameForegroundMs >= sessionStart - 5_000L)
+                if (seenNow) {
+                    gameSeenInSession = true
+                    lastGameForegroundMs = if (summary.foregroundPackage == game) {
+                        now
+                    } else {
+                        maxOf(lastGameForegroundMs, summary.lastGameForegroundMs)
+                    }
+                }
+
+                if (GameExitPolicy.shouldEndSession(
+                        gamePackage = game,
+                        foregroundPackage = summary.foregroundPackage,
+                        gameSeenInSession = gameSeenInSession,
+                        lastGameForegroundMs = lastGameForegroundMs,
+                        nowWallMs = now,
+                    )
+                ) {
+                    RunLog.log(
+                        "SESSION",
+                        "auto-close: left game $game for >${GameExitPolicy.DEFAULT_GRACE_MS / 1000}s " +
+                            "(foreground=${summary.foregroundPackage}); restoring limit & closing dev options",
+                    )
+                    cleanup()
+                    stopSelf()
+                    break
+                }
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun notifyHeat(reading: com.gameboost.thermal.HeatReading) {
         val now = SystemClock.elapsedRealtime()
@@ -273,6 +396,9 @@ class BoostService : VpnService() {
             if (prefs.networkFocus) add("network focus")
             if (prefs.dnd) add("DND")
             if (prefs.dnsSessionApplied) add("Private DNS")
+            if (prefs.limitOverridden && prefs.limitAppliedInSession) {
+                add("limit ${ProcessLimitOptions.shortLabel(prefs.appliedProcessLimit)}")
+            }
         }
         val text = if (activeBits.isEmpty()) {
             "Session running"
@@ -342,9 +468,22 @@ class BoostService : VpnService() {
         RunLog.log("SESSION", "cleanup (hadSession=$hadSession)")
         heatJob?.cancel()
         heatJob = null
+        autoCloseJob?.cancel()
+        autoCloseJob = null
         runCatching { tunnel?.close() }
         tunnel = null
         DndController.restore(this, prefs)
+        if (prefs.limitOverridden) {
+            val restored = ProcessLimitController.restore(this, prefs)
+            RunLog.log(
+                "PROCESS",
+                if (restored) {
+                    "process limit and Developer options restored after session"
+                } else {
+                    "process limit / Developer options restore incomplete (reboot resets limit)"
+                },
+            )
+        }
         // Apply now is temporary and Apply when boost starts is session-scoped,
         // so both are put back here whenever the session/app ends.
         if (prefs.dnsOverridden) {

@@ -69,6 +69,11 @@ data class ReportSnapshot(
         val batteryExempt: Boolean,
         val closePackages: List<String>,
         val allowPackages: List<String>,
+        val usageAccess: Boolean = false,
+        val autoProcessLimit: Boolean = false,
+        val processLimitChoice: String = "At most 1 process",
+        val currentProcessLimit: String = "unknown",
+        val setProcessLimitGranted: Boolean = false,
     )
 }
 
@@ -132,6 +137,13 @@ object ReportBuilder {
         appendLine("Battery exempt      : ${yesNo(settings.batteryExempt)}")
         appendLine("Apps to close       : ${listOrNone(settings.closePackages)}")
         appendLine("Network allow list  : ${listOrNone(settings.allowPackages)}")
+        appendLine("Usage access        : ${yesNo(settings.usageAccess)}")
+        appendLine(
+            "Auto process limit  : ${onOff(settings.autoProcessLimit)} " +
+                "(choice: ${settings.processLimitChoice})",
+        )
+        appendLine("Process limit now   : ${settings.currentProcessLimit}")
+        appendLine("Set process limit   : ${if (settings.setProcessLimitGranted) "granted" else "not granted"} (SET_PROCESS_LIMIT)")
         appendLine()
 
         appendLine("== Device state ==")

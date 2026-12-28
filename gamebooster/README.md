@@ -1,12 +1,87 @@
 # Dominant Booster app
 
-A no-root Android game booster built with Kotlin and Jetpack Compose. Everything
-runs locally on the phone: no ads, no analytics, no remote servers and no Shizuku
-requirement. The launcher name and icon come from **Dominant Booster** /
-`Angels.png`.
+A no-root Android game booster built with Kotlin and Jetpack Compose, focused on
+Mobile Legends (MLBB) and keeping background processes under control. Everything
+runs locally on the phone: no ads, no analytics, no remote servers, no root, no
+Shizuku and no Accessibility auto-click bridge. The launcher name and icon come
+from **Dominant Booster** / `Angels.png`.
 
 ## What changed in this revision
 
+- Version **1.9 (versionCode 10)** — more apps/games can connect and the app is
+  standalone on the phone after the one-time setup:
+  - **More game presets:** Mobile Legends stays first on the gold card, and the
+    new **More games** sheet lists heat-safe presets for **Wild Rift, PUBG Mobile /
+    BGMI, Free Fire, Call of Duty: Mobile, Honor of Kings, Arena of Valor, Roblox
+    and Genshin Impact** (with regional package variants). Each preset selects the
+    installed game, enables DND, turns ON the temporary background process limit,
+    leaves network focus OFF and prefers Cloudflare DNS when `WRITE_SECURE_SETTINGS`
+    is granted. Any other installed game or app can still be selected from the
+    same sheet.
+  - **OEM Game Space / Game Mode connector:** detects launchable OEM game-mode apps
+    (`com.transsion.gamespace.app`, `com.transsion.gamemode`, Samsung Game
+    Launcher/Game Booster, ColorOS/OPPO Game Space, Xiaomi Game Turbo, ASUS
+    Game Center, nubia Game Launcher, vivo Game Cube), offers an **Open**
+    shortcut, and protects them from close lists and process limits so they run
+    alongside this boost.
+  - **Standalone Quick Settings tile:** add **Dominant Booster** in the shade's
+    edit menu; one tap boosts/opens the consent screen, the next tap stops and
+    restores. No PC or companion app needed.
+  - **Connect other apps (Tasker, MacroDroid, Automate, launchers, scripts):**
+    exported `BoostCommandReceiver` accepts the fixed broadcasts
+    `com.gameboost.action.EXTERNAL_START`, `EXTERNAL_STOP`, `EXTERNAL_TOGGLE`
+    with optional extras `package` or `profile`; deep links
+    `dominantbooster://boost?profile=pubg` (or `?package=...`) and
+    `dominantbooster://stop` open the app and start/stop visibly. No shell
+    commands are accepted and the **Connect apps** card has copy buttons for every
+    snippet. A user toggle **Allow other apps to control boost** turns external
+    control off. On Android 12+, background starts need battery **Unrestricted**;
+    otherwise the receiver posts a **Tap to start boost** notification.
+  - **Auto-close when you leave the game:** optional **Usage access** (no ADB)
+    lets the session watch `MOVE_TO_FOREGROUND` events. After 90 seconds outside
+    the boosted game with the screen on, boost stops on-device, restores the old
+    background limit first and closes Developer options. Never ends on unknown
+    state, screen-off or wall-clock jumps.
+  - **Connect apps card & help** document the Quick Settings tile, broadcast/deep
+    link contract and the standalone truth: after the one-time `pm grant`, no PC,
+    Shizuku, root or internet is needed; without the grant the app still gives
+    DND, Battery > Restricted guides, App info Force stop and manual Developer
+    options shortcuts.
+  - Home dashboard is now vertically scrollable as a safety net and has compact
+    **Background limits / More games / Connect apps** buttons.
+- Version **1.8 (versionCode 9)** — Shizuku and the Accessibility bridge are gone.
+  The focus is **MLBB** and **stopping background processes automatically**:
+  - **Auto background process limit during boost:** when you tap **Boost & Play**,
+    the app temporarily switches **Developer options ON** (`development_settings_enabled`)
+    and sets Android's real **Background process limit** to your choice
+    (`At most 1 process` default, or Max 2 / 3 / 4 / No background processes).
+    Android enforces this through `ActivityManagerService.setProcessLimit()`
+    (`mOverrideMaxCachedProcesses`), which immediately trims cached background
+    apps and keeps the cap while you play. Foreground apps, MLBB itself and running
+    foreground services are not cached, so the cap does not kill them.
+  - **Automatic restore on exit:** when you tap **Stop boost**, press Back out of
+    Dominant Booster, or swipe it away from recents, it puts your **previous
+    Background process limit** back first and then **closes Developer options**
+    (off by default; an in-card toggle restores the prior Developer options state
+    instead if you prefer). The limit itself is held only in Android memory, so a
+    reboot also resets it to Standard. Leaving the booster with no active session
+    and opening the app after a crash also run leftover restore safety nets.
+  - **One-time ADB grant for automatic switching:** Android only lets an app write
+    `development_settings_enabled` or call `setProcessLimit()` after a one-time
+    `pm grant` of `SET_PROCESS_LIMIT` and `WRITE_SECURE_SETTINGS` (both are
+    `development` permissions, no root/Shizuku needed). The app shows a single-line
+    copyable command and verifies every write by reading system_server back — it
+    never claims a limit applied when the phone refused it. Without the grant it
+    offers manual Developer options / Battery > Restricted / App info Force stop
+    buttons instead.
+  - **MLBB preset:** turns on **Auto background process limit**, turns on **DND**,
+    prefers Cloudflare Private DNS when `WRITE_SECURE_SETTINGS` is granted, and
+    keeps **network focus OFF** and **Block Google push OFF** so dropped VPN
+    packets do not cause modem/CPU retry heat. Turning MLBB mode off (or closing
+    the app) resets those MLBB preset toggles and ends the session's limit override.
+  - **Background apps card:** keeps zero-heat **Battery > Restricted** brand guides
+    (including Infinix/Tecno/itel XOS/HiOS) and optional **Usage access** to show
+    only user apps active in the last 30 minutes for one-time App info Force stop.
 - Version **1.7 (versionCode 8)** — network focus now warns that it is not a
   battery saver: blocked apps retrying connections can add heat and battery
   drain, strict mode can make that worse, and the heat notification suggests
@@ -87,9 +162,10 @@ requirement. The launcher name and icon come from **Dominant Booster** /
     hides it because the platform ignores it for other apps.
   - **Adaptive icon:** Android 8+; Android 7 uses the PNG mipmaps.
 - `POST_NOTIFICATIONS` is requested only on Android 13+.
-- No root and no Shizuku. The core app works without Developer Options; the
-  optional Private DNS control and the background-process shortcut use the
-  system's Developer options instead.
+- No root, no Shizuku, no Accessibility service. Core boosting (DND, session,
+  heat monitor, MLBB selection) works without Developer options; automatic
+  process-limit switching and Private DNS writes use the optional one-time ADB
+  permissions.
 
 ## Build
 
@@ -113,12 +189,54 @@ The APK is written to `app/build/outputs/apk/debug/DominantBoosterApp.apk`.
 7. Run the **Ready check** from the gear sheet if you want the current free-RAM
    number and DND state.
 
-The home dashboard is intentionally **not scrollable**: it shows the session
-state, the MLBB profile card, the four chips and the centered Boost & Play
-button. Everything else lives in the quick modals and the gear sheet.
+The home dashboard is a compact dashboard that **scrolls as a safety net** so
+nothing is clipped on shorter screens: it shows the session state, the MLBB
+profile card, the compact **Auto-stop background apps** bar (limit choices +
+**Set** to open full settings/ADB setup), the centered **Boost & Play** button
+and **Background limits / More games / Connect apps** buttons. Everything else
+lives in the quick modals and the gear sheet.
+
+### Standalone use after the one-time ADB grant
+
+Once you run the single `adb shell "pm grant ..."` command over USB with USB
+debugging on, **unplug the PC**: boost, the temporary process limit, temporary
+Developer options, DND, DNS auto-apply, the Quick Settings tile, out-of-game
+auto-close and external app triggers all run on the phone itself. No Shizuku,
+root, companion app or internet is used. Android does not let an app grant
+`SET_PROCESS_LIMIT` or `WRITE_SECURE_SETTINGS` to itself, so this one-time step
+cannot be skipped without root/Shizuku (which this build does not use). Without
+it, DND, guides, App info Force stop and manual Developer options still work.
+
+### Connecting other apps and games
+
+- **Quick Settings tile:** shade edit (pencil) → drag **Dominant Booster** into
+  the tiles. Tap toggles boost for the last chosen game (or installed MLBB).
+- **Tasker / MacroDroid / Automate / custom launchers:** send an explicit
+  broadcast to package `com.gameboost` with action
+  `com.gameboost.action.EXTERNAL_START`, `...EXTERNAL_STOP` or
+  `...EXTERNAL_TOGGLE`; optional string extras `package` (validated launchable
+  package) or `profile` (`mlbb`, `wildrift`, `pubg`, `freefire`, `codm`, `hok`,
+  `aov`, `roblox`, `genshin`). The receiver only accepts those fixed actions —
+  never shell commands. A **Connect apps** card in the app shows and copies every
+  snippet, including an optional `adb shell am broadcast` test.
+- **Deep links / shortcuts:** `dominantbooster://boost?profile=pubg`,
+  `dominantbooster://boost?package=com.mobile.legends`, and
+  `dominantbooster://stop`. They open the app visibly and run the normal consent
+  checks (DND access / VPN if network focus is on).
+- **OEM Game Space / Game Mode:** detected in **More games** with an **Open**
+  button; OEM game engines are protected from close lists and the background cap.
+- Turn **Allow other apps to control boost** OFF to reject broadcasts and
+  external control; the Quick Settings tile and the app keep working. On Android
+  12+ background starts need battery **Unrestricted**; otherwise a **Tap to start
+  boost** notification appears instead.
 
 The package id remains `com.gameboost` so this build can replace the previous
 GameBoost debug install. The launcher label is `Dominant Booster app`.
+`BoostCommandReceiver` is exported without a custom permission on purpose
+(Tasker/MacroDroid cannot hold app-specific permissions); it is guarded by strict
+action/package/profile validation and the in-app opt-out switch. `BoostTileService`
+is a normal Quick Settings tile protected by
+`android.permission.BIND_QUICK_SETTINGS_TILE`.
 
 ## Permissions and why
 
@@ -131,25 +249,60 @@ GameBoost debug install. The launcher label is `Dominant Booster app`.
 | `POST_NOTIFICATIONS` | Ongoing session notification and heat advice. |
 | `ACCESS_NOTIFICATION_POLICY` | Let the user grant DND access; the previous filter is restored on stop. |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Optional prompt so the foreground service survives aggressive battery savers. |
-| `WRITE_SECURE_SETTINGS` | Optional, granted once through ADB/Developer options, for the Private DNS card. Without it the app opens the system screen. |
+| `WRITE_SECURE_SETTINGS` | Optional, granted once through ADB, for temporary Developer options during boost and the Private DNS card. Without it the app cannot switch Developer options silently. |
+| `SET_PROCESS_LIMIT` | Optional, granted once through ADB, to set and restore Android's Background process limit automatically. Never grants force-stop. |
+| `PACKAGE_USAGE_STATS` | Optional, granted by the user in system Usage access settings (no ADB/root), to show which non-protected user apps were active in the last 30 minutes. |
 
-Package visibility uses `<queries>` for launcher, home and input-method intents.
-The app deliberately does **not** request `QUERY_ALL_PACKAGES`.
+Package visibility uses `<queries>` for launcher, home, input-method, dialer, SMS,
+alarm, voice-assist and OEM game-mode intents/packages (so default handlers and
+OEM game engines are never targeted). The Quick Settings tile and command receiver
+need no extra runtime permissions. The app deliberately does **not** request
+`QUERY_ALL_PACKAGES`.
 
-## Developer options (no Shizuku)
+## Background processes and Developer options (no Shizuku)
 
-### Background processes
+### Automatic temporary process limit (recommended)
 
-Android does not let one app force-stop another. For a system-wide limit:
+Android does not let one normal app silently force-stop another on Android 14+.
+Instead, Dominant Booster uses Android's own **Background process limit** during
+the game session and restores everything afterwards:
 
-1. Open **Developer options** from the Background processes card.
-2. Open **Background process limit**.
-3. Choose **At most 1 process** or **No background processes**.
-4. This usually resets after a reboot. It applies outside the app, even when
-   Dominant Booster is closed.
+1. **During boost:** temporarily writes `Settings.Global.development_settings_enabled = 1`
+   (needs `WRITE_SECURE_SETTINGS`) and calls `IActivityManager.setProcessLimit(value)`
+   (needs `SET_PROCESS_LIMIT`) with your chosen value (`1` = At most 1 process
+   default, `2`–`4` = At most N, `0` = No background processes). Verified against
+   AOSP `android14-release`: `setProcessLimit()` immediately runs
+   `trimApplicationsLocked(...)` on cached processes and sets
+   `mOverrideMaxCachedProcesses`. Foreground, service and perceptible processes
+   are not capped. Side effect while active: notifications from trimmed cached
+   chat apps can be delayed until after the match.
+2. **When boost ends** (Stop boost, Back exit, swipe away from recents, VPN revoke
+   or service destroy): explicitly calls `setProcessLimit(previousLimit)` first,
+   because turning `development_settings_enabled` off alone does **not** reset
+   the AMS in-memory limit. Then it writes `development_settings_enabled = 0`
+   (Developer options closed, your requested default) — or restores its exact
+   previous value if you turn off **Close Developer options after game**. It never
+   touches `adb_enabled`.
+3. **One-time ADB setup** (both permissions carry `protectionLevel` with
+   `development`, so `pm grant` allows them on Android 14 without root):
+   - Unlock **Developer options** (Settings > About phone > tap **Build number**
+     7 times) and enable **USB debugging**.
+   - Connect to a PC and run once in PowerShell, CMD or Terminal (the `;` is inside
+     quotes so it runs inside the phone's shell):
 
-For individual apps, use the guided **App info -> Force stop** buttons. On
-Android 13 and older there is also a legacy background kill button.
+     ```bash
+     adb shell "pm grant com.gameboost android.permission.SET_PROCESS_LIMIT; pm grant com.gameboost android.permission.WRITE_SECURE_SETTINGS"
+     ```
+
+   - Reopen Dominant Booster. **Set** on the home auto-stop bar (or **Background
+     apps & battery limits**) shows live status from system_server.
+
+Manual fallback (no ADB at all): open **Developer options > Background process
+limit** and choose **At most 1 process** by hand before playing. The override is
+in memory only and resets to Standard on reboot. For individual apps, use
+**App info -> Force stop** on recently active apps, or **Battery > Restricted**
+(set once, zero heat, survives reboot). On Android 13 and older there is also a
+legacy background kill button.
 
 ### Private DNS control
 
@@ -183,6 +336,9 @@ This is **not a notification blocker**. Messenger, Facebook and other apps can
 still show push notifications because those are delivered by Google Play
 services, which stays allowed so the game's Google sign-in and Play Games keep
 working. Notifications posted before focus started also remain in the shade.
+**Heat warning:** because dropped apps and push services retry nonstop, network
+focus can heat the modem and battery instead of cooling the phone — so the MLBB
+preset keeps it OFF.
 
 **Strict: block Google push too** additionally drops Google Play services and
 Play Games. That stops Google-delivered push, but it can break Google sign-in,
@@ -200,7 +356,7 @@ connections can wake the radio more often, so on some phones focus adds heat and
 battery drain instead of saving power. Strict mode can make that worse because
 Google Play services retries too. Use focus only when you actually want those
 apps offline, and turn it off if the phone runs hot. Network focus is now off by
-default for new installs; the MLBB profile still enables it.
+default for new installs, and the MLBB profile also leaves it off.
 
 ## Mobile Legends profile (fan-made)
 
@@ -208,7 +364,11 @@ The gold card on the dashboard detects `com.mobile.legends` and the Vietnam
 variant `com.vng.mlbbvn`. One tap:
 
 - selects the installed MLBB game;
-- turns on network focus (the game itself is always outside the local VPN);
+- leaves network focus OFF (avoiding dropped-packet retry heat) and turns off
+  strict Google push blocking;
+- turns on **Auto background process limit** for boost sessions (temporary
+  Developer options ON + chosen limit, restored/closed on exit when ADB grants
+  exist);
 - turns on Do Not Disturb (if access is missing the boost is blocked and the app
   opens the DND access screen);
 - selects Cloudflare Private DNS, and enables DNS auto-apply only when the
@@ -216,9 +376,11 @@ variant `com.vng.mlbbvn`. One tap:
 - leaves your close and allow lists untouched.
 
 The card button is a **toggle**. Tapping **MLBB mode ON · tap to turn off** resets
-network focus, DND and the DNS preference back to their neutral values (the
-selected game and your lists are kept). **Closing the app turns MLBB mode off
-too**, including on Back, swipe-away from recents, and the finish path.
+network focus, DND, auto process limit and the DNS preference back to their
+neutral values (the selected game and your lists are kept; any active session's
+limit override still restores when stopped, and immediately when no session is
+running). **Closing the app turns MLBB mode off too**, including on Back,
+swipe-away from recents, and the finish path.
 
 It does **not** change MLBB graphics, accounts, servers or matchmaking. It is not
 affiliated with Moonton, has no "special connection", priority queue, relay or
@@ -228,6 +390,18 @@ partnership. MLBB's own network indicator is the source of truth for match ping.
 The profile's help dialog also lists in-game advice the app cannot apply:
 stable Wi-Fi 5 GHz or mobile data, a graphics/FPS level the phone can hold
 without heating, no charging while hot, and a thin case.
+
+### Other game presets (all fan-made local presets)
+
+Open **More games** on the dashboard (or in the gear sheet) to see every bundled
+preset: Mobile Legends, League of Legends: Wild Rift, PUBG Mobile / BGMI, Free
+Fire, Call of Duty: Mobile, Honor of Kings, Arena of Valor, Roblox and Genshin
+Impact. Each one uses the same heat-safe recipe (network focus OFF, Google push
+NOT blocked, DND ON, auto process limit ON, Cloudflare DNS when granted) and the
+same restore rules. None of them is affiliated with, endorsed by or connected to
+the game publishers; they only change settings on this phone and cannot improve
+in-match ping, graphics or matchmaking. Any other installed game detected by
+Android can be tapped in the same sheet to use it with boost.
 
 ## Ready check and RAM clearing (honest)
 
@@ -316,9 +490,11 @@ Folder:
 
 ## Honest limits
 
-- No root. No Shizuku. Android 14+ still cannot force-stop other apps from a
-  normal app; the Developer options limit and App info flow are the supported
-  routes.
+- No root. No Shizuku. No Accessibility bridge. Android 14+ still cannot
+  force-stop other apps from a normal app. Automatic mode uses Android's
+  Background process limit during boost (cached processes only, needs the
+  one-time `SET_PROCESS_LIMIT` / `WRITE_SECURE_SETTINGS` ADB grants) and restores
+  it on exit. The limit can delay cached chat apps' notifications while active.
 - An app cannot cool the CPU or battery. Dominant Booster only reports sensor
   values and gives advice.
 - Network focus is not ExitLag: there are no relay servers, so it does not lower
@@ -361,7 +537,20 @@ build machine. Still needs a real phone:
 - Real battery/thermal values and heat notification behavior.
 - Guided App Info force stop and the legacy kill below Android 14.
 - MLBB detection (including regional packages) and the profile on a real install.
-- Aggressive RAM clear on Android 13 and older, and the guided/no-op path on 14+.
+- Quick Settings tile behavior (`TileService`), external broadcast/deep-link
+  triggers from Tasker/MacroDroid/launchers, and Android 12+ background-start
+  fallback notification on OEM skins.
+- Out-of-game auto-close via UsageStats `MOVE_TO_FOREGROUND` events on XOS /
+  Android 14 (90-second grace, screen-on only, wall-clock jump guard).
+- OEM Game Space detection/opening on the Infinix X6711 (`com.transsion.gamespace.app`
+  and `com.transsion.gamemode`, both in `PackageRules.OEM_GAME_MODE_PACKAGES`).
+- Multi-game preset selection and restore for the eight new presets on real
+  installs.
+- `setProcessLimit()` reflection call and read-back verification on OEM ROMs
+  (tested against AOSP `android14-release` source, not yet on the Infinix X6711).
+- Temporary `development_settings_enabled` 0 -> 1 -> 0 switching and restore after
+  Stop, Back, swipe-away from recents, crash and reboot.
+- Aggressive RAM clear on Android 13 and older, and the auto-limit path on 14+.
 - Apps Script upload, redirect handling and the optional token.
 - Share/Save of reports through the Drive app and the system file picker.
 - Process death / service restart recovery and notification stop action.

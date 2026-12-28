@@ -12,10 +12,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.gameboost.data.Prefs
 import com.gameboost.diag.RunLog
 import com.gameboost.dnd.DndController
 import com.gameboost.session.BoostService
+import com.gameboost.session.ExternalCommand
+import com.gameboost.session.ExternalCommandSpec
 import com.gameboost.session.SessionManager
 import com.gameboost.ui.DominantBoosterScreen
 import com.gameboost.ui.theme.GameBoostTheme
@@ -23,6 +29,9 @@ import com.gameboost.ui.theme.GameBoostTheme
 class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
+
+    /** External/deep-link command waiting for the ViewModel's app list to load. */
+    private var pendingExternalCommand by mutableStateOf<ExternalCommand?>(null)
 
     private val vpnConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -45,8 +54,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         maybeRequestNotifications()
         restoreSessionIfNeeded()
+        handleIncomingIntent(intent)
         setContent {
             GameBoostTheme {
+                val pending = pendingExternalCommand
+                if (pending != null) {
+                    LaunchedEffect(pending, vm.appsLoaded) {
+                        if (vm.appsLoaded && pendingExternalCommand === pending) {
+                            pendingExternalCommand = null
+                            executeExternalCommand(pending)
+                        }
+                    }
+                }
                 DominantBoosterScreen(
                     vm = vm,
                     onBoost = ::requestBoost,
@@ -54,6 +73,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onResume() {
@@ -75,6 +100,70 @@ class MainActivity : ComponentActivity() {
         if (isFinishing && !isChangingConfigurations) {
             vm.onAppExit()
         }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val deepLink = intent.data?.takeIf { it.scheme == ExternalCommandSpec.DEEP_LINK_SCHEME }
+        val packageExtra = intent.getStringExtra(ExternalCommandSpec.EXTRA_PACKAGE)
+            ?: deepLink?.getQueryParameter("package")
+        val profileExtra = intent.getStringExtra(ExternalCommandSpec.EXTRA_PROFILE)
+            ?: deepLink?.getQueryParameter("profile")
+
+        val cmd = ExternalCommandSpec.parse(
+            action = intent.action,
+            packageExtra = packageExtra,
+            profileExtra = profileExtra,
+            deepLinkHost = deepLink?.host,
+        ) ?: return
+
+        // Broadcast-style external control honors the user's opt-out switch.
+        // BOOST_NOW (from our own tile or notification tap) and deep links open
+        // the app visibly in the foreground, so they still run.
+        val isBroadcastAction = intent.action == ExternalCommandSpec.ACTION_EXTERNAL_START ||
+            intent.action == ExternalCommandSpec.ACTION_EXTERNAL_STOP ||
+            intent.action == ExternalCommandSpec.ACTION_EXTERNAL_TOGGLE
+        if (isBroadcastAction && !Prefs(this).allowExternalApps) {
+            RunLog.log("EXTERNAL", "activity external intent ignored (allowExternalApps off)")
+            return
+        }
+
+        RunLog.log("EXTERNAL", "activity received ${cmd.type} pkg=${cmd.packageName} profile=${cmd.profileId}")
+        pendingExternalCommand = cmd
+    }
+
+    private fun executeExternalCommand(cmd: ExternalCommand) {
+        RunLog.log("EXTERNAL", "executing ${cmd.type} pkg=${cmd.packageName} profile=${cmd.profileId}")
+        when (cmd.type) {
+            ExternalCommand.Type.STOP -> {
+                vm.stopSession()
+                vm.message = "Boost stopped. Previous background limit restored and Developer options closed."
+            }
+            ExternalCommand.Type.TOGGLE -> {
+                if (SessionManager.state.value.active || Prefs(this).sessionActive) {
+                    vm.stopSession()
+                    vm.message = "Boost stopped."
+                } else {
+                    prepareStartForCommand(cmd)
+                }
+            }
+            ExternalCommand.Type.START -> prepareStartForCommand(cmd)
+        }
+    }
+
+    private fun prepareStartForCommand(cmd: ExternalCommand) {
+        if (cmd.profileId != null) {
+            val ok = vm.applyGameProfile(cmd.profileId)
+            if (!ok) return
+        } else if (cmd.packageName != null) {
+            val installed = vm.apps.any { it.packageName == cmd.packageName }
+            if (!installed) {
+                vm.message = "App ${cmd.packageName} was not found on this phone."
+                return
+            }
+            vm.selectGameByPackage(cmd.packageName)
+        }
+        requestBoost()
     }
 
     private fun requestBoost() {

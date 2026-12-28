@@ -116,4 +116,73 @@ class PackageRulesTest {
         assertFalse(PackageRules.isValidPackageName("com.example game"))
         assertFalse(PackageRules.isValidPackageName("com.1example.game"))
     }
+
+    @Test
+    fun neverStopCoversDialerSystemUiShizukuOemGameModeAndOwnApp() {
+        assertTrue(PackageRules.isNeverStopPackage("com.android.systemui"))
+        assertTrue(PackageRules.isNeverStopPackage("com.android.systemui.overlay"))
+        assertTrue(PackageRules.isNeverStopPackage("com.android.phone"))
+        assertTrue(PackageRules.isNeverStopPackage("moe.shizuku.privileged.api"))
+        assertTrue(PackageRules.isNeverStopPackage("com.transsion.gamemode"))
+        assertTrue(PackageRules.isNeverStopPackage("com.transsion.gamemode.service"))
+        assertTrue(PackageRules.isNeverStopPackage("com.example.anything", ownPackage = "com.example.anything"))
+        assertFalse(PackageRules.isNeverStopPackage("com.example.userapp"))
+    }
+
+    @Test
+    fun stoppableTargetsNeverIncludeAllowListOwnOrNeverStopPackages() {
+        val requested = setOf(
+            game,
+            own,
+            "com.example.chat",
+            "com.android.systemui",
+            "com.transsion.gamemode",
+            "bad;rm",
+            "com.example.allowed",
+        )
+        val result = PackageRules.stoppableTargets(
+            requested = requested,
+            protectedPackages = setOf("com.android.launcher3"),
+            systemPackages = emptySet(),
+            allowPackages = setOf("com.example.allowed"),
+            ownPackage = own,
+            gamePackage = game,
+        )
+        assertEquals(setOf("com.example.chat"), result)
+        assertFalse(game in result)
+    }
+
+    @Test
+    fun oemGameModeAppsAreNeverStoppable() {
+        assertTrue(PackageRules.isNeverStopPackage("com.transsion.gamemode"))
+        assertTrue(PackageRules.isNeverStopPackage("com.samsung.android.game.gamehome"))
+        assertTrue(PackageRules.isNeverStopPackage("com.samsung.android.game.gametools"))
+        assertTrue(PackageRules.isNeverStopPackage("com.coloros.gamespace"))
+        assertTrue(PackageRules.isNeverStopPackage("com.xiaomi.gameturbo"))
+        assertTrue("com.transsion.gamespace.app" in PackageRules.OEM_GAME_MODE_PACKAGES)
+        assertTrue("com.transsion.gamemode" in PackageRules.OEM_GAME_MODE_PACKAGES)
+    }
+
+    @Test
+    fun suggestedHeavyAppsIncludeTiktokYoutubeButNeverMessengers() {
+        val candidates = setOf(
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.google.android.youtube",
+            "com.whatsapp",
+            "org.telegram.messenger",
+            "com.facebook.orca",
+        )
+        val result = PackageRules.suggestedCloseTargets(
+            candidateUserApps = candidates,
+            protectedPackages = emptySet(),
+            allowPackages = emptySet(),
+        )
+        assertTrue("com.zhiliaoapp.musically" in result)
+        assertTrue("com.ss.android.ugc.trill" in result)
+        assertTrue("com.google.android.youtube" in result)
+        assertFalse("com.whatsapp" in result)
+        assertFalse("org.telegram.messenger" in result)
+        assertFalse("com.facebook.orca" in result)
+    }
 }

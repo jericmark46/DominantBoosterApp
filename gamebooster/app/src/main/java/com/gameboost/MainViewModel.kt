@@ -14,11 +14,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gameboost.closeapps.CloseAppsHelper
 import com.gameboost.closeapps.DeveloperOptionsHelper
+import com.gameboost.closeapps.ProcessLimitController
+import com.gameboost.closeapps.ProcessLimitOptions
 import com.gameboost.data.AppEntry
 import com.gameboost.data.AppRepository
+import com.gameboost.data.BackgroundAdvisor
+import com.gameboost.data.GameProfile
 import com.gameboost.data.GameProfiles
 import com.gameboost.data.PackageRules
 import com.gameboost.data.Prefs
+import com.gameboost.data.UsageAccessReader
 import com.gameboost.diag.ReportBuilder
 import com.gameboost.diag.ReportFactory
 import com.gameboost.diag.ReportSharer
@@ -37,6 +42,7 @@ import com.gameboost.prep.MemoryReading
 import com.gameboost.prep.PrepController
 import com.gameboost.prep.PrepResult
 import com.gameboost.session.BoostService
+import com.gameboost.session.ExternalCommandSpec
 import com.gameboost.session.SessionManager
 import com.gameboost.thermal.HeatReader
 import com.gameboost.thermal.HeatReading
@@ -106,6 +112,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var mlbbMode by mutableStateOf(false)
         private set
 
+    /** Id of the active game preset (MLBB, PUBG, Free Fire, CODM, ...), null for custom. */
+    var activeProfileId by mutableStateOf<String?>(prefs.activeProfileId)
+        private set
+
+    /** True once the initial launchable-app list has been loaded. */
+    var appsLoaded by mutableStateOf(false)
+        private set
+
+    /** Installed OEM Game Space / Game Mode app we can connect with (open alongside boost). */
+    var oemGameModeApp by mutableStateOf<AppEntry?>(null)
+        private set
+
     var reportNote by mutableStateOf("")
     var reportWebUrl by mutableStateOf(prefs.reportWebUrl)
         private set
@@ -125,11 +143,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var aggressiveRamClear by mutableStateOf(prefs.aggressiveRamClear)
         private set
 
+    var usageAccessGranted by mutableStateOf(false)
+        private set
+    var recentActivity by mutableStateOf<Map<String, BackgroundAdvisor.ActivityInfo>>(emptyMap())
+        private set
+
     var developerOptionsEnabled by mutableStateOf(
         DeveloperOptionsHelper.isDeveloperOptionsEnabled(application),
     )
         private set
     var secureSettingsGranted by mutableStateOf(false)
+        private set
+    var autoProcessLimit by mutableStateOf(prefs.autoProcessLimit)
+        private set
+    var closeDevOptionsAfter by mutableStateOf(prefs.closeDevOptionsAfter)
+        private set
+    var autoCloseOutOfGame by mutableStateOf(prefs.autoCloseOutOfGame)
+        private set
+    var allowExternalApps by mutableStateOf(prefs.allowExternalApps)
+        private set
+    var processLimitValue by mutableStateOf(ProcessLimitOptions.sanitize(prefs.processLimitValue))
+        private set
+    var limitControlGranted by mutableStateOf(ProcessLimitController.hasLimitPermission(application))
+        private set
+    var currentProcessLimit by mutableStateOf(ProcessLimitController.readCurrentLimit())
         private set
     var batteryExempt by mutableStateOf(
         DeveloperOptionsHelper.isIgnoringBatteryOptimizations(application),
@@ -159,8 +196,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val selectedDnsProvider: DnsProvider
         get() = PrivateDnsController.providerById(dnsProviderId)
 
+    /**
+     * Non-system, non-protected user apps that Android usage stats say were used in
+     * the last 30 minutes, most recent first. Stopping only these avoids the
+     * restart churn (and heat) of killing sleeping cached apps.
+     */
+    val activeBackgroundApps: List<AppEntry>
+        get() {
+            if (!usageAccessGranted || recentActivity.isEmpty()) return emptyList()
+            val now = System.currentTimeMillis()
+            val protectedAll = buildSet {
+                addAll(protectedBase)
+                selectedGame?.packageName?.let(::add)
+            }
+            return apps.asSequence()
+                .filter { !it.isSystem }
+                .filter { it.packageName !in protectedAll }
+                .filter { it.packageName !in allowPackages }
+                .mapNotNull { entry ->
+                    val info = recentActivity[entry.packageName] ?: return@mapNotNull null
+                    if (BackgroundAdvisor.isUsedWithin(info, now)) entry to info else null
+                }
+                .sortedByDescending { it.second.lastTimeUsedMs }
+                .map { it.first }
+                .toList()
+        }
+
     val adbGrantCommand: String
         get() = PrivateDnsController.adbGrantCommand(app.packageName)
+
+    /** Single-line ADB command granting both process-limit and Developer-options control. */
+    val processLimitAdbCommand: String
+        get() = ProcessLimitController.adbGrantCommand(app.packageName)
 
     /** The Mobile Legends install found on this phone, if any. */
     val mlbbGame: AppEntry?
@@ -170,6 +237,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val mlbbInstalled: Boolean
         get() = mlbbGame != null
+
+    /** The currently active game preset object, if any. */
+    val activeGameProfile: GameProfile?
+        get() = GameProfiles.byId(activeProfileId ?: "")
+
+    /** First installed launchable variant of [profile] on this phone. */
+    fun installedGameForProfile(profile: GameProfile): AppEntry? =
+        profile.packages.firstNotNullOfOrNull { pkg -> apps.find { it.packageName == pkg } }
+            ?: apps.firstOrNull { GameProfiles.forPackage(it.packageName)?.id == profile.id }
+
+    /** Quick-Settings tile label / help text builders for external connections. */
+    val externalStartAction: String get() = ExternalCommandSpec.ACTION_EXTERNAL_START
+    val externalStopAction: String get() = ExternalCommandSpec.ACTION_EXTERNAL_STOP
+    val externalToggleAction: String get() = ExternalCommandSpec.ACTION_EXTERNAL_TOGGLE
 
     init {
         RunLog.init(application)
@@ -188,12 +269,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (selectedGame == null && prefs.gamePackage != null) {
                 prefs.gamePackage = null
             }
-            mlbbMode = prefs.activeProfileId == GameProfiles.mobileLegends.id &&
-                mlbbGame != null &&
-                mlbbGame?.packageName == selectedGame?.packageName
-            if (prefs.activeProfileId != null && !mlbbMode) {
+            val savedProfile = GameProfiles.byId(prefs.activeProfileId ?: "")
+            val matchesGame = savedProfile != null && selectedGame != null &&
+                savedProfile.packages.any { known ->
+                    selectedGame!!.packageName == known || selectedGame!!.packageName.startsWith("$known.")
+                }
+            if (savedProfile != null && matchesGame) {
+                activeProfileId = savedProfile.id
+                mlbbMode = savedProfile.id == GameProfiles.mobileLegends.id
+            } else {
+                activeProfileId = null
+                mlbbMode = false
                 prefs.activeProfileId = null
             }
+            oemGameModeApp = withContext(Dispatchers.IO) { repo.findOemGameMode() }
+            appsLoaded = true
             RunLog.log(
                 "APPS",
                 "loaded ${apps.size} launchable apps, ${games.size} games; " +
@@ -212,6 +302,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 DndController.restore(app, prefs)
                 RunLog.log("DND", "restored leftover DND on app open (no active session)")
                 dndAccess = DndController.hasAccess(app)
+            }
+
+            // Same safety net for process limit / Developer options if a previous
+            // process died without running cleanup (reboot also resets the limit).
+            if (!prefs.sessionActive && prefs.limitOverridden) {
+                val restored = ProcessLimitController.restore(app, prefs)
+                RunLog.log(
+                    "PROCESS",
+                    "leftover process-limit override on app open: " +
+                        if (restored) "restored" else "restore incomplete",
+                )
+                refreshDeveloper()
             }
 
             if (prefs.prepOnOpen) {
@@ -233,9 +335,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.allowPackages = allowPackages
         }
         val profile = GameProfiles.forPackage(entry.packageName)
-        if (profile?.id != GameProfiles.mobileLegends.id) {
+        if (profile?.id != activeProfileId) {
+            activeProfileId = null
             mlbbMode = false
             prefs.activeProfileId = null
+        } else {
+            mlbbMode = profile?.id == GameProfiles.mobileLegends.id
         }
         RunLog.log("GAME", "selected ${entry.label} (${entry.packageName})")
     }
@@ -278,19 +383,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * connection to Moonton or a lower in-match ping.
      */
     fun applyMobileLegendsProfile() {
-        val game = mlbbGame ?: run {
-            message = "Mobile Legends was not found on this phone."
-            return
+        applyGameProfile(GameProfiles.mobileLegends.id)
+    }
+
+    /**
+     * Applies any preset in [GameProfiles.all] to its installed game: selects the
+     * game, sets heat-safe switches (network focus OFF, Google push allowed, DND
+     * on when granted, auto process limit ON, Cloudflare DNS when granted).
+     */
+    fun applyGameProfile(profileId: String): Boolean {
+        val profile = GameProfiles.byId(profileId) ?: run {
+            message = "Unknown game profile: $profileId"
+            return false
         }
-        val profile = GameProfiles.mobileLegends
+        val game = installedGameForProfile(profile) ?: run {
+            message = "${profile.title} is not installed on this phone."
+            return false
+        }
         selectGameByPackage(game.packageName)
 
         networkFocus = profile.enableNetworkFocus
         prefs.networkFocus = networkFocus
+        // Strict Google push blocking is off with heat-safe presets: dropped
+        // push traffic makes Play services retry and warm the radio.
+        blockGoogleServices = false
+        prefs.blockGoogleServices = false
 
         dndEnabled = profile.enableDnd
         prefs.dnd = dndEnabled
         dndAccess = DndController.hasAccess(app)
+
+        autoProcessLimit = profile.enableAutoProcessLimit
+        prefs.autoProcessLimit = autoProcessLimit
 
         selectDnsProvider(profile.dnsProviderId)
         val control = PrivateDnsController.hasControl(app)
@@ -298,16 +422,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         dnsAutoApply = profile.applyDnsWhenGranted && control
         prefs.dnsAutoApply = dnsAutoApply
 
-        mlbbMode = true
+        mlbbMode = profile.id == GameProfiles.mobileLegends.id
+        activeProfileId = profile.id
         prefs.activeProfileId = profile.id
+        limitControlGranted = ProcessLimitController.hasLimitPermission(app)
         RunLog.log(
             "PROFILE",
-            "MLBB applied game=${game.packageName} networkFocus=$networkFocus " +
-                "dnd=$dndEnabled dns=${selectedDnsProvider.label} dnsAuto=$dnsAutoApply",
+            "${profile.id} applied game=${game.packageName} networkFocus=$networkFocus " +
+                "blockGoogle=$blockGoogleServices dnd=$dndEnabled " +
+                "autoLimit=$autoProcessLimit limitValue=$processLimitValue " +
+                "dns=${selectedDnsProvider.label} dnsAuto=$dnsAutoApply",
         )
 
         val notes = buildList {
-            add("MLBB profile applied.")
+            add("${profile.shortName} preset applied for ${game.label}. Network focus left OFF to avoid VPN retry heat.")
+            if (limitControlGranted) {
+                add(
+                    "Background process limit will switch to " +
+                        "${ProcessLimitOptions.label(processLimitValue)} during boost and restore after.",
+                )
+            } else {
+                add(
+                    "Auto background limit is ON, but needs the one-time ADB grant in " +
+                        "'Background apps & battery limits' to switch automatically.",
+                )
+            }
             if (!dndAccess) add("Grant DND access so calls stay silent during a match.")
             if (dnsAutoApply) {
                 add("Cloudflare Private DNS will apply when the boost starts.")
@@ -316,19 +455,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         message = notes.joinToString(" ")
+        return true
+    }
+
+    fun toggleGameProfile(profileId: String) {
+        if (activeProfileId == profileId) clearActiveGameProfile() else applyGameProfile(profileId)
     }
 
     /** The MLBB card button is a real toggle: on turns it off, off turns it on. */
     fun toggleMobileLegendsProfile() {
-        if (mlbbMode) clearMobileLegendsProfile() else applyMobileLegendsProfile()
+        if (activeProfileId == GameProfiles.mobileLegends.id || mlbbMode) {
+            clearActiveGameProfile()
+        } else {
+            applyMobileLegendsProfile()
+        }
     }
 
     /**
-     * Turns MLBB mode off and undoes the three switches the profile set. The
+     * Turns the active game preset off and undoes the switches it set. The
      * selected game and the close/allow lists are left untouched.
      */
-    fun clearMobileLegendsProfile(notify: Boolean = true) {
-        val wasOn = mlbbMode || prefs.activeProfileId == GameProfiles.mobileLegends.id
+    fun clearMobileLegendsProfile(notify: Boolean = true) = clearActiveGameProfile(notify)
+
+    fun clearActiveGameProfile(notify: Boolean = true) {
+        val presetName = activeGameProfile?.shortName
+            ?: GameProfiles.byId(prefs.activeProfileId ?: "")?.shortName
+            ?: "Game preset"
+        val wasOn = activeProfileId != null || mlbbMode || prefs.activeProfileId != null
+        activeProfileId = null
         mlbbMode = false
         prefs.activeProfileId = null
         if (!wasOn) return
@@ -344,17 +498,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SessionManager.update { it.copy(dndActive = false) }
         dndAccess = DndController.hasAccess(app)
 
+        autoProcessLimit = false
+        prefs.autoProcessLimit = false
+        if (!SessionManager.state.value.active && !prefs.sessionActive && prefs.limitOverridden) {
+            ProcessLimitController.restore(app, prefs)
+        }
+        if (!prefs.limitOverridden) {
+            SessionManager.update {
+                it.copy(processLimitActive = false, processLimitLabel = null, developerOptionsSessionOn = false)
+            }
+        }
+        refreshDeveloper()
+
         selectDnsProvider(Prefs.DNS_AUTO)
         dnsAutoApply = false
         prefs.dnsAutoApply = false
 
-        RunLog.log("PROFILE", "MLBB mode off; focus/dnd/dns preset reset")
+        RunLog.log("PROFILE", "$presetName preset off; focus/dnd/dns/auto-limit preset reset")
         if (notify) {
             message = if (SessionManager.state.value.active) {
-                "MLBB mode off. Network focus, DND and the DNS preference are reset. The " +
-                    "running session keeps its VPN until you stop it."
+                "$presetName preset off. Network focus, DND, auto process limit and the DNS preference " +
+                    "are reset. The running session keeps its VPN until you stop it."
             } else {
-                "MLBB mode off. Network focus, DND and the DNS preference are reset."
+                "$presetName preset off. Network focus, DND, auto process limit and the DNS preference " +
+                    "are reset; previous process limit restored."
             }
         }
     }
@@ -428,6 +595,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.dnsProviderId = dnsProviderId
         prefs.dnsHostname = dnsHostname.trim()
         prefs.dnsAutoApply = dnsAutoApply
+        prefs.autoProcessLimit = autoProcessLimit
+        prefs.processLimitValue = processLimitValue
     }
 
     fun startSession() {
@@ -448,7 +617,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         RunLog.log(
             "SESSION",
             "start requested game=${game.packageName} networkFocus=$networkFocus " +
-                "dnd=$dndEnabled dnsAuto=$dnsAutoApply",
+                "dnd=$dndEnabled dnsAuto=$dnsAutoApply " +
+                "autoLimit=$autoProcessLimit processLimit=$processLimitValue",
         )
         try {
             BoostService.start(app)
@@ -466,6 +636,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val dndOn = DndController.enable(app, prefs)
             dndAccess = DndController.hasAccess(app)
             RunLog.log("DND", if (dndOn) "pre-applied before game launch" else "pre-apply failed")
+        }
+
+        // Set the background process limit BEFORE launching MLBB so Android trims
+        // idle cached apps before the game loads its own memory. Snapshot was saved
+        // once and is restored on Stop / exit / swipe-away. BoostService re-applies
+        // idempotently so the session still gets it if started from a service restart.
+        if (autoProcessLimit) {
+            val limitRes = ProcessLimitController.applyForSession(app, prefs, processLimitValue)
+            RunLog.log(
+                "PROCESS",
+                "pre-applied before game launch: limitOk=${limitRes.limitApplied} " +
+                    "target=${ProcessLimitOptions.label(processLimitValue)} " +
+                    "devOptionsOn=${limitRes.developerOptionsOn}",
+            )
+            SessionManager.update {
+                it.copy(
+                    processLimitActive = limitRes.limitApplied,
+                    processLimitLabel = if (limitRes.limitApplied) {
+                        ProcessLimitOptions.label(limitRes.activeLimit)
+                    } else {
+                        null
+                    },
+                    developerOptionsSessionOn = limitRes.developerOptionsOn,
+                )
+            }
+            refreshDeveloper()
         }
 
         val launch = app.packageManager.getLaunchIntentForPackage(game.packageName)
@@ -492,6 +688,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.clearSession()
             SessionManager.reset()
         }
+        // Synchronous guarantee so Developer options / limit never stay changed
+        // waiting on an async service intent. Restore is a no-op once done.
+        if (prefs.limitOverridden) {
+            val restored = ProcessLimitController.restore(app, prefs)
+            RunLog.log("PROCESS", "restore on stop: ok=$restored")
+        }
+        SessionManager.update {
+            it.copy(processLimitActive = false, processLimitLabel = null, developerOptionsSessionOn = false)
+        }
+        refreshDeveloper()
     }
 
     /**
@@ -501,6 +707,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun releaseDndIfNoSession() {
         if (SessionManager.state.value.active || prefs.sessionActive) return
+        if (prefs.limitOverridden) {
+            ProcessLimitController.restore(app, prefs)
+            SessionManager.update {
+                it.copy(processLimitActive = false, processLimitLabel = null, developerOptionsSessionOn = false)
+            }
+            RunLog.log("PROCESS", "restored limit/Developer options on leaving app with no session")
+        }
         if (!prefs.dndApplied) return
         DndController.restore(app, prefs)
         SessionManager.update { it.copy(dndActive = false) }
@@ -527,6 +740,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SessionManager.update { it.copy(dndActive = false) }
         RunLog.log("DND", "restored on app exit")
 
+        if (prefs.limitOverridden) {
+            val restored = ProcessLimitController.restore(app, prefs)
+            RunLog.log("PROCESS", if (restored) "limit and Developer options restored on app exit" else "limit restore incomplete on app exit")
+        }
+        SessionManager.update {
+            it.copy(processLimitActive = false, processLimitLabel = null, developerOptionsSessionOn = false)
+        }
+        refreshDeveloper()
+
         // "Apply now" is only a temporary override: put the phone's own Private
         // DNS mode back when the app is really closed. Restore is a no-op if the
         // user never changed it.
@@ -536,10 +758,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             RunLog.log("DNS", if (restored) "temporary override restored on app exit" else "restore failed on app exit")
         }
 
-        // MLBB mode never survives closing the app.
-        if (mlbbMode || prefs.activeProfileId == GameProfiles.mobileLegends.id) {
-            clearMobileLegendsProfile(notify = false)
-            RunLog.log("PROFILE", "MLBB mode off on app exit")
+        // Game presets never survive closing the app.
+        if (activeProfileId != null || mlbbMode || prefs.activeProfileId != null) {
+            clearActiveGameProfile(notify = false)
+            RunLog.log("PROFILE", "game preset off on app exit")
         }
     }
 
@@ -548,8 +770,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshHeat()
         refreshDns()
         refreshDeveloper()
+        refreshUsageStats()
         memory = PrepController.readMemory(app)
         batteryExempt = DeveloperOptionsHelper.isIgnoringBatteryOptimizations(app)
+    }
+
+    fun refreshUsageStats() {
+        val granted = UsageAccessReader.hasAccess(app)
+        usageAccessGranted = granted
+        if (!granted) {
+            recentActivity = emptyMap()
+            return
+        }
+        viewModelScope.launch {
+            recentActivity = withContext(Dispatchers.IO) { UsageAccessReader.readActivity(app) }
+        }
     }
 
     fun updatePrepOnOpen(enabled: Boolean) {
@@ -563,7 +798,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.aggressiveRamClear = enabled
         RunLog.log("PREP", "aggressive RAM clear ${if (enabled) "on" else "off"}")
         if (enabled && !PrepController.canKillBackground()) {
-            message = "Android 14+ ignores app-requested clears. Use App info or Developer options."
+            message = "Android 14+ blocks app-requested kills, and mass-killing causes restart heat. " +
+                "Use Battery > Restricted or stop only active apps instead."
         }
     }
 
@@ -620,7 +856,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 add(app.packageName)
                 prefs.gamePackage?.let(::add)
             }
-            PackageRules.stoppableTargets(requested, protectedPackages, systemPackages)
+            PackageRules.stoppableTargets(
+                requested,
+                protectedPackages,
+                systemPackages,
+                allowPackages,
+                app.packageName,
+                gamePackage = selectedGame?.packageName ?: prefs.gamePackage,
+            )
         }
         val killed = if (PrepController.canKillBackground() && targets.isNotEmpty()) {
             CloseAppsHelper.killBackground(app, targets)
@@ -641,16 +884,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 append("Own cache cleared: ${PrepController.formatBytes(freed)}. ")
             }
             if (targets.isNotEmpty()) {
-                append("Asked Android to stop $killed of ${targets.size} app(s). ")
-            }
-            if (!PrepController.canKillBackground() &&
-                !skipTidy &&
-                aggressive
-            ) {
-                append(
-                    "Android 14+ ignores app-requested stops for other apps, so use App info > " +
-                        "Force stop or the Developer options limit. ",
-                )
+                if (PrepController.canKillBackground()) {
+                    append("Asked Android to stop $killed of ${targets.size} close-list app(s). ")
+                } else if (!skipTidy) {
+                    append(
+                        "Android 14+ does not allow apps to stop other apps automatically; " +
+                            "stop active apps from the list or set Battery > Restricted once (no restart heat). ",
+                    )
+                }
             }
             append(
                 when {
@@ -677,6 +918,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshDeveloper() {
         developerOptionsEnabled = DeveloperOptionsHelper.isDeveloperOptionsEnabled(app)
         secureSettingsGranted = PrivateDnsController.hasControl(app)
+        limitControlGranted = ProcessLimitController.hasLimitPermission(app)
+        currentProcessLimit = ProcessLimitController.readCurrentLimit()
+    }
+
+    fun updateAutoProcessLimit(enabled: Boolean) {
+        autoProcessLimit = enabled
+        prefs.autoProcessLimit = enabled
+        RunLog.log("PROCESS", "auto process limit ${if (enabled) "on" else "off"}")
+        if (!enabled) {
+            if (prefs.limitOverridden) {
+                val restored = ProcessLimitController.restore(app, prefs)
+                RunLog.log("PROCESS", "limit restored immediately after toggle off: ok=$restored")
+            }
+            SessionManager.update {
+                it.copy(processLimitActive = false, processLimitLabel = null, developerOptionsSessionOn = false)
+            }
+            refreshDeveloper()
+            message = "Auto background process limit is OFF. Any limit set by this app was restored."
+            return
+        }
+        message = when {
+            !limitControlGranted ->
+                "Auto background limit is ON, but Android needs a one-time ADB grant before it " +
+                    "can switch limits automatically. Open 'Background apps & battery limits' " +
+                    "and tap Copy ADB command."
+            !secureSettingsGranted ->
+                "Auto background limit is ON (${ProcessLimitOptions.label(processLimitValue)}). " +
+                    "The limit itself works; granting WRITE_SECURE_SETTINGS too also switches " +
+                    "Developer options ON temporarily."
+            else ->
+                "Auto background limit on: Android will use " +
+                    "${ProcessLimitOptions.label(processLimitValue)} while boosting, and put " +
+                    "back your previous limit and Developer options setting after."
+        }
+    }
+
+    fun updateCloseDevOptionsAfter(enabled: Boolean) {
+        closeDevOptionsAfter = enabled
+        prefs.closeDevOptionsAfter = enabled
+        RunLog.log("PROCESS", "close Developer options after game ${if (enabled) "on" else "off"}")
+    }
+
+    fun updateProcessLimitValue(value: Int) {
+        val clean = ProcessLimitOptions.sanitize(value)
+        processLimitValue = clean
+        prefs.processLimitValue = clean
+        RunLog.log("PROCESS", "user chose ${ProcessLimitOptions.label(clean)} ($clean)")
+        if (autoProcessLimit && prefs.limitOverridden && SessionManager.state.value.active) {
+            val result = ProcessLimitController.applyForSession(app, prefs, clean)
+            SessionManager.update {
+                it.copy(
+                    processLimitActive = result.limitApplied,
+                    processLimitLabel = if (result.limitApplied) {
+                        ProcessLimitOptions.label(result.activeLimit)
+                    } else {
+                        null
+                    },
+                    developerOptionsSessionOn = result.developerOptionsOn,
+                )
+            }
+            refreshDeveloper()
+            message = if (result.limitApplied) {
+                "Background process limit updated now to ${ProcessLimitOptions.label(clean)} " +
+                    "for the running session; restores when the boost stops."
+            } else {
+                "Saved ${ProcessLimitOptions.label(clean)}, but Android did not apply it right now."
+            }
+        }
+    }
+
+    fun copyProcessLimitAdbCommand() {
+        copyToClipboard("ADB process limit grant", processLimitAdbCommand)
+        message =
+            "Command copied. Turn on USB debugging, run this once in your PC terminal, " +
+                "then reopen Dominant Booster. Grant stays until you uninstall the app."
     }
 
     fun refreshDns() {
@@ -687,7 +1003,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openDeveloperOptions() {
         message = if (DeveloperOptionsHelper.openDeveloperOptions(app)) {
-            "Find Background process limit and choose At most 1 process."
+            "Manual option: open Background process limit and pick At most 1 process. " +
+                "With the one-time ADB grant the app sets and restores this automatically."
         } else {
             "Could not open Developer options on this phone."
         }
@@ -850,7 +1167,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun killBackgroundSelected() {
         if (Build.VERSION.SDK_INT >= 34) {
-            message = "Android 14+ ignores background-process kills for other apps. Use App info or Developer options."
+            message = "Android 14+ blocks apps from stopping other apps silently. Use App info > " +
+                "Force stop on active apps, or set Battery > Restricted once."
             return
         }
         val targets = CloseAppsHelper.resolveTargets(app, prefs, closePackages)
@@ -863,8 +1181,146 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         message = "Requested a background stop for $count app(s). Apps may restart on their own."
     }
 
+    fun openUsageAccess() {
+        if (!UsageAccessReader.openUsageAccessSettings(app)) {
+            message = "Could not open Usage access settings. Open Settings > Apps > Special app access > Usage access."
+        } else {
+            message = "Find Dominant Booster app and turn on Usage access (or Permit usage access), then come back."
+        }
+    }
+
+    fun openBatteryLimit(packageName: String) {
+        val label = appLabel(packageName)
+        val opened = UsageAccessReader.openAppBatterySettings(app, packageName)
+        RunLog.log("BATTERY", "open battery restriction screen for $packageName ok=$opened")
+        message = if (opened) {
+            "For $label: tap Battery / Battery usage and pick Restricted (or Restrict background " +
+                "activity). Done once — stops background drain without kill-restart heat."
+        } else {
+            "Could not open Battery settings. Open App info for $label, then Battery > Restricted."
+        }
+    }
+
+    fun openBatteryOptimizationList() {
+        if (!UsageAccessReader.openBatteryOptimizationList(app)) {
+            message = "Could not open battery optimization settings on this phone."
+        }
+    }
+
+    /** Adds common heavy social/video/shopping apps to the close list (never removes picks). */
+    fun addSuggestedHeavyApps() {
+        val candidateUserApps = apps.asSequence().filter { !it.isSystem }.map { it.packageName }.toSet()
+        val protectedAll = buildSet {
+            addAll(protectedBase)
+            selectedGame?.packageName?.let(::add)
+        }
+        val suggestions = PackageRules.suggestedCloseTargets(
+            candidateUserApps,
+            protectedAll,
+            allowPackages,
+            app.packageName,
+        )
+        if (suggestions.isEmpty()) {
+            message = "No common heavy apps (TikTok, Facebook, Instagram, YouTube, shopping apps) need adding."
+            return
+        }
+        closePackages = closePackages + suggestions
+        prefs.closePackages = closePackages
+        RunLog.log("PREP", "added ${suggestions.size} suggested heavy apps to close list")
+        message = "Added ${suggestions.size} heavy app(s) to your close list. For lasting no-heat " +
+            "blocking, also tap Battery on each and choose Restricted."
+    }
+
+    /** Adds user apps actually active in the last 30 minutes to the close list. */
+    fun addActiveAppsToCloseList() {
+        if (!usageAccessGranted) {
+            openUsageAccess()
+            return
+        }
+        val active = activeBackgroundApps.map { it.packageName }.toSet()
+        val systemPkgs = apps.asSequence().filter { it.isSystem }.map { it.packageName }.toSet()
+        val protectedAll = buildSet {
+            addAll(protectedBase)
+            selectedGame?.packageName?.let(::add)
+        }
+        val targets = PackageRules.stoppableTargets(
+            active,
+            protectedAll,
+            systemPkgs,
+            allowPackages,
+            app.packageName,
+            gamePackage = selectedGame?.packageName ?: prefs.gamePackage,
+        )
+        if (targets.isEmpty()) {
+            message = "No non-protected apps were active in the last 30 minutes. Nothing needs stopping."
+            return
+        }
+        closePackages = closePackages + targets
+        prefs.closePackages = closePackages
+        RunLog.log("PREP", "added ${targets.size} recently active apps to close list")
+        message = "Added ${targets.size} recently active app(s) to your close list. Stop them once " +
+            "before playing — repeated killing just makes apps restart and heat the phone."
+    }
+
     fun openAppInfo(packageName: String) {
         CloseAppsHelper.openAppInfo(app, packageName)
+    }
+
+    fun updateAutoCloseOutOfGame(enabled: Boolean) {
+        autoCloseOutOfGame = enabled
+        prefs.autoCloseOutOfGame = enabled
+        RunLog.log("SESSION", "auto close when out of game ${if (enabled) "on" else "off"}")
+        when {
+            !enabled -> message =
+                "Auto-close when leaving the game is OFF. Boost ends only when you tap Stop, " +
+                    "leave the booster or swipe it away."
+            !UsageAccessReader.hasAccess(app) -> {
+                usageAccessGranted = false
+                openUsageAccess()
+                message = "Turning this on needs 'Usage access' so Android can tell when you leave " +
+                    "the game. Find Dominant Booster in the Usage access list and allow it, then come back."
+            }
+            else -> message =
+                "Auto-close ON: after you stay outside the game for 90 seconds (screen on), boost " +
+                    "stops by itself, restores your old background limit and closes Developer options."
+        }
+    }
+
+    fun updateAllowExternalApps(enabled: Boolean) {
+        allowExternalApps = enabled
+        prefs.allowExternalApps = enabled
+        RunLog.log("EXTERNAL", "allow other apps to control boost ${if (enabled) "on" else "off"}")
+        message = if (enabled) {
+            "Other apps can now start/stop boost via broadcasts and deep links. Turn this off " +
+                "anytime to block them. Your Quick Settings tile always works."
+        } else {
+            "External broadcast/deep-link control is OFF. Other apps can no longer trigger boost; " +
+                "the Quick Settings tile and this app still work."
+        }
+    }
+
+    fun refreshOemGameMode() {
+        viewModelScope.launch {
+            oemGameModeApp = withContext(Dispatchers.IO) { repo.findOemGameMode() }
+        }
+    }
+
+    fun openOemGameMode() {
+        val entry = oemGameModeApp ?: run {
+            message = "No OEM Game Space / Game Mode app was found on this phone."
+            return
+        }
+        message = if (repo.launchApp(entry.packageName)) {
+            "Opened ${entry.label}. Its game mode runs alongside Dominant Booster and is " +
+                "protected from close lists and the background limit."
+        } else {
+            "Could not open ${entry.label}. Find it in your launcher instead."
+        }
+    }
+
+    fun copyExternalSnippet(label: String, text: String, hint: String) {
+        copyToClipboard(label, text)
+        message = hint
     }
 
     fun requestDndAccess() {
@@ -880,6 +1336,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun appLabel(packageName: String): String =
         apps.find { it.packageName == packageName }?.label ?: packageName
+
+    fun lastUsedLabel(packageName: String): String {
+        val info = recentActivity[packageName] ?: return ""
+        return BackgroundAdvisor.lastUsedLabel(info.lastTimeUsedMs, System.currentTimeMillis())
+    }
 
     fun updateReportNote(value: String) {
         reportNote = value
@@ -1003,6 +1464,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 allowPackages = allowPackages
                     .sortedBy { appLabel(it) }
                     .map { "${appLabel(it)} ($it)" },
+                usageAccess = usageAccessGranted,
+                autoProcessLimit = autoProcessLimit,
+                processLimitChoice = ProcessLimitOptions.label(processLimitValue),
+                currentProcessLimit = currentProcessLimit?.let(ProcessLimitOptions::label) ?: "unreadable",
+                setProcessLimitGranted = limitControlGranted,
             ),
             games = games.map { "${it.label} (${it.packageName})" },
             appCount = apps.size,
